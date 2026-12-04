@@ -1,5 +1,5 @@
-//! Widget tiles for the Home tab (and for widgets popped out onto the desktop). Drawing only;
-//! the app gathers the numbers into `WidgetData`.
+//! Widget tiles for the Home tab, and the System window's cards. Drawing only; the app gathers
+//! the numbers into `WidgetData`.
 
 use pillbox_core::{settings::WidgetKind, theme::Rgba};
 
@@ -288,12 +288,11 @@ fn offline(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect) {
     small(f, cx, rect, "Off: turn on online widgets in Settings");
 }
 
-/// Draw one widget into `rect`. `index` is its place in the shown list (for pop-out).
+/// Draw one widget into `rect`.
 pub fn paint_tile(
     f: &mut Frame<'_>,
     cx: &Ctx<'_>,
     kind: WidgetKind,
-    index: usize,
     rect: Rect,
     hits: &mut Vec<Hit>,
 ) {
@@ -803,11 +802,9 @@ pub fn paint_tile(
         }
         WidgetKind::PlayTime if cx.ui.widgets.play_open && !d.play_days.is_empty() => {
             paint_play_open(f, cx, rect, hits);
-            // The collapse button is the handle here; no pop-out.
-            return;
         }
         WidgetKind::PlayTime => {
-            // The whole tile opens the day list; the pop-out handle (drawn last) wins its corner.
+            // The whole tile opens the day list.
             hits.push(Hit {
                 rect,
                 action: Action::Widget(WidgetAction::PlayToggle),
@@ -923,19 +920,6 @@ pub fn paint_tile(
                 small(f, cx, rect, "No pictures found in the folder");
             }
         }
-    }
-    // Pop-out handle in the top-right corner, shown on hover.
-    if cx.hovered(rect) && !matches!(kind, WidgetKind::Photos) {
-        tabs::icon_button(
-            f,
-            cx,
-            (r - 14.0 * k, t + 14.0 * k),
-            22.0 * k,
-            "\u{E8A7}",
-            cx.dim(),
-            Action::Widget(WidgetAction::PopOut(index)),
-            hits,
-        );
     }
 }
 

@@ -27,4 +27,5 @@ pub mod sysinfo;
 pub mod tabs;
 pub mod textedit;
 pub mod theme;
+pub mod update;
 pub mod wheel;

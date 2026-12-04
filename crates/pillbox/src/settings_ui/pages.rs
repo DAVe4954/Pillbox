@@ -7,9 +7,9 @@ use pillbox_core::{
     settings::{
         AppRule, AppTheme, Appearance, CLOCK_SIZE_MAX, CLOCK_SIZE_MIN, ClockColor,
         FADE_OPACITY_MIN, FADE_STOPS_MAX, FADE_STOPS_MIN, FadeStop, GameBehavior, LAUNCH_SLOTS,
-        LaunchSlot, MusicReveal, NoteMode, NoteRule, PillClock, ProgressStyle, ReopenTab,
-        RestingFace, RuleBehavior, SIZE_MAX, SIZE_MIN, Side, Snippet, SourceMode, StripBackground,
-        Style, Surface, Visualizer, WeatherLook, WidgetKind,
+        LaunchSlot, MusicReveal, NOTE_KEEP_CHOICES, NoteMode, NoteRule, PillClock, ProgressStyle,
+        ReopenTab, RestingFace, RuleBehavior, SIZE_MAX, SIZE_MIN, Side, Snippet, SourceMode,
+        StripBackground, Style, Surface, Visualizer, WeatherLook, WidgetKind, note_keep_label,
     },
     tabs::{Tab, TabsSettings},
     theme::{self, Theme},
@@ -688,7 +688,6 @@ impl SettingsApp {
             Tab::Music if !music => "Music is off",
             Tab::Clipboard if !clipboard => "Clipboard history is off",
             Tab::Activity if !script => "Agents are off",
-            Tab::Activity => "Shows once an agent has connected",
             Tab::Notifications if !notes => "Notifications are off",
             _ => "",
         };
@@ -1710,6 +1709,19 @@ impl SettingsApp {
                 slider_u32(ui, &mut n.stack_seconds, 1..=60, 1, |v| format!("{v} s"));
             },
         );
+        s.row(
+            icon::HISTORY,
+            "Keep notifications on the tab for",
+            "Older ones leave the Notifications tab; Windows keeps its own copy",
+            "keep hours days week history old remove clear",
+            |ui| {
+                let options: Vec<(u32, String)> = NOTE_KEEP_CHOICES
+                    .iter()
+                    .map(|h| (*h, note_keep_label(*h)))
+                    .collect();
+                dropdown(ui, "note-keep", &mut n.keep_hours, &options, 230.0);
+            },
+        );
         s.block(
             icon::LIST,
             "Rules for single apps",
@@ -1987,12 +1999,13 @@ impl SettingsApp {
 
     fn agents(&mut self, ui: &mut Ui, q: &str) {
         let page = Page::Agents.title();
+        self.connect_section(ui, q);
         let sc = &mut self.draft.script;
         let mut s = Section::new(ui, "Agents", page, q);
         s.row(
             icon::ROBOT,
             "Activity tab and script API",
-            "The tab shows once an agent connects. Local only (127.0.0.1), with a token",
+            "What your coding agents do, on the Activity tab. Local only (127.0.0.1), with a token",
             "claude codex pillboxctl hooks status",
             |ui| {
                 toggle(ui, &mut sc.enabled);
@@ -2191,6 +2204,7 @@ impl SettingsApp {
 
     fn about(&mut self, ui: &mut Ui, q: &str) {
         let page = Page::About.title();
+        self.updates_section(ui, q);
         let mut open_folder = false;
         let mut reset = false;
         let confirm = &mut self.confirm_reset;

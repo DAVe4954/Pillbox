@@ -1,9 +1,22 @@
 ﻿//! Reading and writing `%APPDATA%\Pillbox\settings.json`.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result, anyhow};
 use pillbox_core::settings::Settings;
+
+/// Set when this run found no settings file and created it: Pillbox starts for the first time
+/// ever on this account.
+static FIRST_START: AtomicBool = AtomicBool::new(false);
+
+/// This is the first start ever (no settings file existed when it was first read).
+pub fn first_start() -> bool {
+    FIRST_START.load(Ordering::Relaxed)
+}
 
 /// `%APPDATA%\Pillbox`, created if missing. `PILLBOX_DATA_DIR` overrides it (used by tests so
 /// they never touch the real settings).
@@ -73,6 +86,7 @@ pub fn load() -> Option<Settings> {
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            FIRST_START.store(true, Ordering::Relaxed);
             let defaults = Settings::default();
             if let Err(e) = save(&defaults) {
                 tracing::warn!("could not create the settings file: {e:#}");
@@ -151,6 +165,18 @@ pub fn load_json<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
                 let _ = fs::copy(d.join(name), d.join(format!("{name}.bad")));
             }
             T::default()
+        }
+    }
+}
+
+/// Delete `data\<name>` if it is there.
+pub fn remove_data(name: &str) {
+    if let Ok(d) = data_dir() {
+        let path = d.join(name);
+        if path.is_file()
+            && let Err(e) = fs::remove_file(&path)
+        {
+            tracing::warn!("could not remove {}: {e}", path.display());
         }
     }
 }

@@ -105,10 +105,19 @@ pub enum Action {
     AgentNewChat(u64),
     /// A notification in the list: open the app that posted it (by the notification's id).
     NoteOpen(u32),
+    /// The small bin on a notification: delete it (from Windows' notification centre too).
+    NoteDelete(u32),
+    /// "Delete all" on the Notifications tab; asks first.
+    NoteClear,
+    /// The answer to "Delete all?" on the Clipboard or Notifications tab.
+    ClearYes,
+    ClearNo,
     /// The small X at the right end of the tab row: quit the whole app (asks for a second click).
     Quit,
     /// Bring the Claude desktop app to the front (Claude Code cards).
     AgentOpen(u64),
+    /// "Connect Claude Code" in the Activity tab's guide: add Pillbox's hooks to its settings.
+    AgentConnect,
     /// Show or hide a session's timeline.
     AgentExpand(u64),
     /// Take a finished session or a status off the card.
@@ -162,8 +171,6 @@ pub enum WidgetAction {
     FocusReset,
     TodoToggle(u64),
     TodoDelete(u64),
-    /// Index into the shown widgets: pop it out onto the desktop.
-    PopOut(usize),
     PhotoNext,
     /// Expand or fold the Play time card.
     PlayToggle,
@@ -228,6 +235,14 @@ impl Hit {
         let (l, t, r, b) = self.rect;
         x >= l && x < r && y >= t && y < b
     }
+}
+
+/// The name of a button that is only an icon: shown in a small label under it once the pointer
+/// has rested on it for a moment. `rect` is the button's clickable area (the same as its hit).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tip {
+    pub rect: (f32, f32, f32, f32),
+    pub text: &'static str,
 }
 
 pub struct MusicView<'a> {
@@ -313,6 +328,13 @@ pub struct Scene<'a> {
     pub tab_chip: f32,
     /// How far the current tab's content has eased in after a tab switch, 0..1.
     pub tab_in: f32,
+    /// The Home tab's icon and name in the tab row, 0..1: they spring in each time the card
+    /// opens.
+    pub home_in: f32,
+    /// A newer Pillbox is out: a dot on the Settings button.
+    pub update_dot: bool,
+    /// The label of the icon button the pointer rests on, and how far it has faded in (0..1).
+    pub tip: Option<(Tip, f32)>,
     /// Everything the list tabs draw from.
     pub ui: &'a UiState<'a>,
 }
@@ -323,6 +345,8 @@ pub struct Painted {
     pub hits: Vec<Hit>,
     /// How far the current tab's list can scroll, in pixels.
     pub scroll_max: f32,
+    /// The icon-only buttons drawn, with their names.
+    pub tips: Vec<Tip>,
 }
 
 /// The numbers on the stats strip, already smoothed and formatted where needed.
@@ -1273,6 +1297,11 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
         s.ui.pointer
             .is_some_and(|(px, py)| px >= rect.0 && px < rect.2 && py >= rect.1 && py < rect.3)
     };
+    let mut tips = Vec::new();
+    // Opening the card: the Home icon pops up from a little below (with a slight overshoot,
+    // it is a spring), and its name follows, wiping in from the icon.
+    let home_icon = s.home_in.max(0.0);
+    let home_name = ((s.home_in - 0.3) / 0.7).clamp(0.0, 1.0);
     for &tab in s.tabs {
         let active = tab == s.tab;
         let slot_w = if tab == Tab::Home { home_w } else { icon_w };
@@ -1296,23 +1325,49 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
         } else {
             ink.dim
         };
+        let (size, lift, fade) = if tab == Tab::Home {
+            (
+                13.5 * k * (0.55 + 0.45 * home_icon),
+                (1.0 - home_icon) * 6.0 * k,
+                alpha * home_icon.min(1.0),
+            )
+        } else {
+            (13.5 * k, 0.0, alpha)
+        };
         f.text(
             tab.icon(),
             x,
-            tab_top,
+            tab_top + lift,
             x + icon_w,
-            tab_top + tab_h,
-            icon(13.5 * k, color.fade(alpha)),
+            tab_top + tab_h + lift,
+            icon(size, color.fade(fade)),
         );
         if active && tab == Tab::Home {
-            f.text(
-                tab.name(),
-                x + icon_w - 4.0 * k,
-                tab_top,
-                x + home_w,
-                tab_top + tab_h,
-                label(12.5 * k, true, color.fade(alpha), Align::Left),
-            );
+            let left = x + icon_w - 4.0 * k;
+            if home_name > 0.0 {
+                let shift = (1.0 - home_name) * -8.0 * k;
+                f.push_clip(
+                    left,
+                    tab_top,
+                    left + (x + home_w - left) * home_name,
+                    tab_top + tab_h,
+                );
+                f.text(
+                    tab.name(),
+                    left + shift,
+                    tab_top,
+                    x + home_w + shift,
+                    tab_top + tab_h,
+                    label(12.5 * k, true, color.fade(alpha * home_name), Align::Left),
+                );
+                f.pop_clip();
+            }
+        } else {
+            // Only an icon: its name shows when the pointer rests on it.
+            tips.push(Tip {
+                rect: hit,
+                text: tab.name(),
+            });
         }
         hits.push(Hit {
             rect: hit,
@@ -1355,9 +1410,30 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
                 if gear_hot { ink.text } else { ink.dim }.fade(alpha),
             ),
         );
+        if s.update_dot {
+            // An update is out: a small accent dot on the gear's upper right, ringed in the
+            // card's own colour so it stands apart from the gear.
+            let (dx, dy, dr) = (gx + rad * 0.62, qy - rad * 0.58, 3.2 * k);
+            f.fill_ellipse(
+                dx,
+                dy,
+                dr + 1.4 * k,
+                dr + 1.4 * k,
+                s.theme.fill_top.with_alpha(alpha),
+            );
+            f.fill_ellipse(dx, dy, dr, dr, s.theme.accent.with_alpha(alpha));
+        }
         hits.push(Hit {
             rect: gear_hit,
             action: Action::OpenSettings,
+        });
+        tips.push(Tip {
+            rect: gear_hit,
+            text: if s.update_dot {
+                "Settings · an update is ready"
+            } else {
+                "Settings"
+            },
         });
         let quit_hit = (
             qx - rad - 2.0 * k,
@@ -1396,18 +1472,29 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
             rect: quit_hit,
             action: Action::Quit,
         });
+        tips.push(Tip {
+            rect: quit_hit,
+            text: if s.quit_armed {
+                "Click again to quit Pillbox"
+            } else {
+                "Quit Pillbox"
+            },
+        });
     }
     let tab_row_hits = hits.len();
 
     let content = (l + pad, t + 42.0 * k, r - pad, b - 12.0 * k);
     let card = (l, t, r, b);
     // After a tab switch the new content eases in (the tab row stays put).
+    let open_alpha = alpha;
     let alpha = alpha * s.tab_in.clamp(0.0, 1.0);
+    let tip_list = std::cell::RefCell::new(tips);
     let cx = tabs::Ctx {
         k,
         alpha,
         ink,
         ui: s.ui,
+        tips: &tip_list,
     };
     match s.tab {
         Tab::Home if s.ui.widgets.shown.is_empty() => paint_home(f, s, card, content, alpha, ink),
@@ -1422,7 +1509,70 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
         Tab::System => widgets::paint_system_cards(f, &cx, content, 2),
     }
     paint_pressed(f, &cx, &hits, tab_row_hits);
-    Painted { hits, scroll_max }
+    let mut tips = tip_list.into_inner();
+    // The player's buttons are drawn as bare icons.
+    let playing = s.music.as_ref().is_some_and(|m| m.playing);
+    for h in &hits[tab_row_hits..] {
+        let text = match h.action {
+            Action::PlayPause if playing => "Pause",
+            Action::PlayPause => "Play",
+            Action::Next => "Next",
+            Action::Previous => "Previous",
+            _ => continue,
+        };
+        tips.push(Tip { rect: h.rect, text });
+    }
+    if let Some((tip, shown)) = s.tip {
+        paint_tip(f, s, tip, (l, t, r, b), open_alpha * shown.clamp(0.0, 1.0));
+    }
+    Painted {
+        hits,
+        scroll_max,
+        tips,
+    }
+}
+
+/// The name of the icon button under the pointer: a small dark label just below the button (or
+/// above it near the bottom of the card), kept inside the card, rising a little as it fades in.
+fn paint_tip(f: &mut Frame<'_>, s: &Scene<'_>, tip: Tip, card: Rect, alpha: f32) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let k = s.scale;
+    let size = 11.5 * k;
+    let (pad_x, h, gap) = (9.0 * k, 22.0 * k, 5.0 * k);
+    let w = f.measure(tip.text, size, true) + 2.0 * pad_x;
+    let (bl, bt, br, bb) = tip.rect;
+    let cx = (bl + br) / 2.0;
+    let left = (cx - w / 2.0).clamp(card.0 + 6.0 * k, (card.2 - 6.0 * k - w).max(card.0));
+    let rise = (1.0 - alpha) * 3.0 * k;
+    let below = bb + gap + h <= card.3 - 4.0 * k;
+    let top = if below {
+        bb + gap + rise
+    } else {
+        bt - gap - h - rise
+    };
+    let body = tabs::rounded((left, top, left + w, top + h), h / 2.0);
+    // A soft shadow, then the label itself: near-black whatever the theme, with a faint rim.
+    let shadow = tabs::rounded(
+        (left - k, top + 1.5 * k, left + w + k, top + h + 2.5 * k),
+        h / 2.0 + k,
+    );
+    f.fill_pill(&shadow, Rgba::new(0.0, 0.0, 0.0, 0.28 * alpha));
+    f.fill_pill(&body, Rgba::new(0.09, 0.09, 0.11, 0.96 * alpha));
+    f.stroke_pill(
+        &body,
+        Rgba::rgb(0xFFFFFF).with_alpha(0.14 * alpha),
+        k.max(1.0),
+    );
+    f.text(
+        tip.text,
+        left,
+        top,
+        left + w,
+        top + h,
+        label(size, true, Rgba::rgb(0xF2F2F5).fade(alpha), Align::Center),
+    );
 }
 
 /// Pressed: while the mouse button is held on a button, row or tile, a faint layer of the

@@ -1,6 +1,7 @@
 //! The Notifications tab (M8): the toast notifications Windows holds, newest first. A child
 //! module of `tabs`, so it shares its helpers. A click on a notification opens the app that
-//! posted it; notifications cannot be dismissed from here.
+//! posted it; the bin on a hovered one deletes it, and "Delete all" (after a question) deletes
+//! every one shown.
 
 use pillbox_core::{
     cliphistory,
@@ -8,10 +9,10 @@ use pillbox_core::{
     theme::Rgba,
 };
 
-use super::{Ctx, Scroller, note, push_clipped, rounded};
+use super::{Ctx, G_DELETE, Scroller, confirm_bar, icon_button, note, push_clipped, rounded};
 use crate::{
     platform::gfx::{Align, Frame, ImageSlot},
-    scene::{Action, Hit, Rect, icon, label},
+    scene::{Action, Hit, Rect, label},
 };
 
 const ROW_H: f32 = 54.0;
@@ -57,12 +58,48 @@ pub fn notifications(
 ) -> f32 {
     let k = cx.k;
     let n = &cx.ui.notes;
-    let area = (cl - 6.0 * k, ct, cr + 6.0 * k, cb);
     let list: Vec<&Note> = n.store.notes().collect();
     if list.is_empty() {
+        let area = (cl - 6.0 * k, ct, cr + 6.0 * k, cb);
         note(f, cx, area, n.message.unwrap_or("No notifications."));
         return 0.0;
     }
+    // The head: how many, and "Delete all" (which asks first).
+    let head_h = 28.0 * k;
+    if n.confirm_clear {
+        confirm_bar(
+            f,
+            cx,
+            (cl - 6.0 * k, ct, cr + 6.0 * k, ct + head_h),
+            "Delete all? Also from Windows.",
+            hits,
+        );
+    } else {
+        let count = if list.len() == 1 {
+            "1 notification".to_string()
+        } else {
+            format!("{} notifications", list.len())
+        };
+        f.text(
+            &count,
+            cl,
+            ct,
+            cr - 40.0 * k,
+            ct + head_h,
+            label(11.5 * k, true, cx.dim(), Align::Left),
+        );
+        icon_button(
+            f,
+            cx,
+            (cr - 8.0 * k, ct + head_h / 2.0),
+            28.0 * k,
+            G_DELETE,
+            cx.dim(),
+            Action::NoteClear,
+            hits,
+        );
+    }
+    let area = (cl - 6.0 * k, ct + head_h + 6.0 * k, cr + 6.0 * k, cb);
     let (row_h, gap) = (ROW_H * k, 5.0 * k);
     let total = list.len() as f32 * (row_h + gap);
     let (sc, max) = Scroller::new(area.1, area.3, total, cx.ui.scroll);
@@ -73,17 +110,30 @@ pub fn notifications(
             continue;
         }
         let rect = (area.0, t, area.2, t + row_h);
-        row(f, cx, rect, item, n.now_ms);
         push_clipped(&sc, hits, rect, Action::NoteOpen(item.id));
+        let hovered = cx.hovered(rect) && sc.clip_hit(rect).is_some();
+        row(f, cx, rect, item, n.now_ms, hovered);
+        if hovered {
+            // The same bin as on a clipboard copy, over the row (it wins the click).
+            icon_button(
+                f,
+                cx,
+                (rect.2 - 16.0 * k, (rect.1 + rect.3) / 2.0),
+                26.0 * k,
+                G_DELETE,
+                cx.dim(),
+                Action::NoteDelete(item.id),
+                hits,
+            );
+        }
     }
     f.pop_fade_clip();
     max
 }
 
-fn row(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, item: &Note, now_ms: i64) {
+fn row(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, item: &Note, now_ms: i64, hovered: bool) {
     let k = cx.k;
     let (l, t, r, b) = rect;
-    let hovered = cx.hovered(rect);
     f.fill_pill(
         &rounded(rect, 10.0 * k),
         cx.wash(if hovered { 0.12 } else { 0.06 }),
@@ -92,25 +142,29 @@ fn row(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, item: &Note, now_ms: i64) {
     let (bx, by) = (l + 10.0 * k + rad, (t + b) / 2.0);
     badge(f, (bx, by), rad, &item.app_id, &item.app, cx.alpha);
     let text_l = bx + rad + 10.0 * k;
-    let when = cliphistory::ago((now_ms - item.created_ms) / 1000);
-    let when = if when == "now" {
-        when
-    } else {
-        format!("{when} ago")
-    };
-    f.text(
-        &when,
-        r - 90.0 * k,
-        t + 5.0 * k,
-        r - 10.0 * k,
-        t + 21.0 * k,
-        label(10.5 * k, false, cx.dim(), Align::Right),
-    );
+    // While hovered the delete button takes the right end of the row.
+    let text_r = if hovered { r - 36.0 * k } else { r - 10.0 * k };
+    if !hovered {
+        let when = cliphistory::ago((now_ms - item.created_ms) / 1000);
+        let when = if when == "now" {
+            when
+        } else {
+            format!("{when} ago")
+        };
+        f.text(
+            &when,
+            r - 90.0 * k,
+            t + 5.0 * k,
+            r - 10.0 * k,
+            t + 21.0 * k,
+            label(10.5 * k, false, cx.dim(), Align::Right),
+        );
+    }
     f.text(
         &item.app,
         text_l,
         t + 5.0 * k,
-        r - 96.0 * k,
+        if hovered { text_r } else { r - 96.0 * k },
         t + 21.0 * k,
         label(10.5 * k, false, cx.dim(), Align::Left),
     );
@@ -123,7 +177,7 @@ fn row(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, item: &Note, now_ms: i64) {
         title,
         text_l,
         t + 19.0 * k,
-        r - 10.0 * k,
+        text_r,
         t + 37.0 * k,
         label(12.5 * k, true, cx.text(), Align::Left),
     );
@@ -132,20 +186,9 @@ fn row(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, item: &Note, now_ms: i64) {
             &item.body,
             text_l,
             t + 35.0 * k,
-            r - 10.0 * k,
+            text_r,
             b - 3.0 * k,
             label(11.0 * k, false, cx.dim(), Align::Left),
-        );
-    }
-    if hovered {
-        // "Open the app" hint at the right end of the row.
-        f.text(
-            "\u{E8A7}",
-            r - 26.0 * k,
-            b - 20.0 * k,
-            r - 8.0 * k,
-            b - 4.0 * k,
-            icon(10.5 * k, cx.dim()),
         );
     }
 }

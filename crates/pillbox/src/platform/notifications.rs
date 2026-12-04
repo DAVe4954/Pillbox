@@ -74,8 +74,9 @@ struct Shared {
 
 /// Polls on a worker thread until dropped.
 pub struct NoteWatch {
-    /// Dropping the sender wakes the worker and ends it.
-    _stop: mpsc::Sender<()>,
+    /// Notifications to remove from Windows' notification centre. Dropping the sender wakes
+    /// the worker and ends it.
+    remove: mpsc::Sender<Vec<u32>>,
     shared: Arc<Mutex<Shared>>,
     paused: Arc<AtomicBool>,
 }
@@ -99,7 +100,7 @@ impl NoteWatch {
             // The answer is read by the worker; this call must not block the UI thread.
             let _ = listener.RequestAccessAsync();
         }
-        let (stop, rx) = mpsc::channel::<()>();
+        let (remove, rx) = mpsc::channel::<Vec<u32>>();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let paused = Arc::new(AtomicBool::new(false));
         let (shared2, paused2) = (shared.clone(), paused.clone());
@@ -110,9 +111,17 @@ impl NoteWatch {
             tracing::warn!("could not start the notification reader: {e}");
         }
         Self {
-            _stop: stop,
+            remove,
             shared,
             paused,
+        }
+    }
+
+    /// Remove these notifications from Windows' notification centre (they were deleted on the
+    /// Notifications tab). Done on the worker, which reads the list again right after.
+    pub fn remove(&self, ids: Vec<u32>) {
+        if !ids.is_empty() {
+            let _ = self.remove.send(ids);
         }
     }
 
@@ -142,7 +151,7 @@ fn status_of(s: UserNotificationListenerAccessStatus) -> Access {
     }
 }
 
-fn run(rx: &mpsc::Receiver<()>, shared: &Mutex<Shared>, paused: &AtomicBool, waker: Waker) {
+fn run(rx: &mpsc::Receiver<Vec<u32>>, shared: &Mutex<Shared>, paused: &AtomicBool, waker: Waker) {
     // SAFETY: called once at the start of this thread, which owns no apartment yet.
     if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
         tracing::warn!("notification reader: RoInitialize: {e}");
@@ -160,21 +169,39 @@ fn run(rx: &mpsc::Receiver<()>, shared: &Mutex<Shared>, paused: &AtomicBool, wak
     let mut icons_sent: HashSet<String> = HashSet::new();
     let mut wait = Duration::ZERO;
     let mut hot_until = Instant::now();
-    // `recv_timeout` is the sleep: an `Err(Timeout)` means "time for the next reading", and a
-    // closed channel means the watch was dropped.
-    while matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Timeout)) {
+    // `recv_timeout` is the sleep: an `Err(Timeout)` means "time for the next reading", ids to
+    // remove come in as messages, and a closed channel means the watch was dropped.
+    loop {
+        let remove = match rx.recv_timeout(wait) {
+            Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+            Ok(ids) => ids,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         wait = if Instant::now() < hot_until {
             FAST
         } else {
             SLOW
         };
-        if paused.load(Ordering::Relaxed) {
+        let paused_now = paused.load(Ordering::Relaxed);
+        if paused_now && remove.is_empty() {
             continue;
         }
         let Ok(listener) = UserNotificationListener::Current() else {
             wait = RETRY;
             continue;
         };
+        for id in &remove {
+            // Fails quietly for a notification that is already gone.
+            if let Err(e) = listener.RemoveNotification(*id) {
+                tracing::debug!("notification {id} not removed: {e}");
+            }
+        }
+        if !remove.is_empty() {
+            tracing::info!("removed {} notification(s) from Windows", remove.len());
+        }
+        if paused_now {
+            continue;
+        }
         let now_access = listener.GetAccessStatus().map_or(Access::Failed, status_of);
         if now_access != access {
             access = now_access;

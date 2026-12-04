@@ -18,12 +18,12 @@ use pillbox_core::{
 
 use crate::{
     platform::gfx::{Align, Frame, ImageSlot},
-    scene::{Action, CallView, Field, Hit, Ink, LinkPanel, Rect, icon, label},
+    scene::{Action, CallView, Field, Hit, Ink, LinkPanel, Rect, Tip, WidgetAction, icon, label},
     widgets::{self, WidgetData},
 };
 
 mod activity;
-pub use activity::{CLAUDE_AUMID, activity, can_new_chat};
+pub use activity::{CLAUDE_AUMID, CONNECT_STEPS, activity, can_new_chat};
 mod controls;
 pub use controls::controls;
 mod notifications;
@@ -123,6 +123,8 @@ pub struct ClipUi<'a> {
     pub snippets: &'a [Snippet],
     pub two_columns: bool,
     pub enabled: bool,
+    /// "Delete all" was clicked: the question shows in place of the search box.
+    pub confirm_clear: bool,
 }
 
 pub struct ShelfUi<'a> {
@@ -193,6 +195,8 @@ pub struct LinksUi<'a> {
     /// The first reading of each list has arrived.
     pub wifi_loaded: bool,
     pub bluetooth_loaded: bool,
+    /// Location is off for desktop apps, so Windows keeps the Wi-Fi list to itself.
+    pub location_off: bool,
     /// The network or device being switched now.
     pub busy: Option<&'a str>,
     /// What went wrong with the last switch.
@@ -208,6 +212,7 @@ impl LinksUi<'static> {
         bluetooth: &[],
         wifi_loaded: false,
         bluetooth_loaded: false,
+        location_off: false,
         busy: None,
         note: None,
     };
@@ -246,6 +251,13 @@ pub struct ActivityUi<'a> {
     pub claude_running: bool,
     /// What the Claude card says while it has no usage numbers.
     pub usage_note: &'static str,
+    /// No agent has ever reported: the guide to connecting Claude Code shows.
+    pub guide: bool,
+    /// Claude Code's settings already run Pillbox's hooks.
+    pub claude_hooked: bool,
+    /// "Connect Claude Code" is working, or what went wrong with it.
+    pub connecting: bool,
+    pub connect_error: Option<&'a str>,
 }
 
 /// What the Notifications tab (M8) draws from.
@@ -255,6 +267,8 @@ pub struct NotesUi<'a> {
     pub now_ms: i64,
     /// Shown instead of the list when it is empty (access denied, still starting).
     pub message: Option<&'static str>,
+    /// "Delete all" was clicked: the question shows above the list.
+    pub confirm_clear: bool,
 }
 
 /// Everything the list tabs draw from.
@@ -287,6 +301,9 @@ pub struct Ctx<'a> {
     pub alpha: f32,
     pub ink: Ink,
     pub ui: &'a UiState<'a>,
+    /// The names of the icon-only buttons drawn, for the label shown when the pointer rests
+    /// on one (see `scene::Tip`).
+    pub tips: &'a std::cell::RefCell<Vec<Tip>>,
 }
 
 impl Ctx<'_> {
@@ -447,6 +464,33 @@ pub fn icon_button(
         icon(size * 0.46, color),
     );
     hits.push(Hit { rect, action });
+    if let Some(text) = tip_for(action, glyph) {
+        cx.tips.borrow_mut().push(Tip { rect, text });
+    }
+}
+
+/// The name of a round icon button, shown when the pointer rests on it.
+fn tip_for(action: Action, glyph: &str) -> Option<&'static str> {
+    Some(match action {
+        Action::ClipClear | Action::NoteClear => "Delete all",
+        Action::ClipDelete(_) | Action::NoteDelete(_) | Action::ReminderDelete(_) => "Delete",
+        Action::ClipPin(_) if glyph == G_UNPIN => "Unpin",
+        Action::ClipPin(_) => "Pin",
+        Action::ClipOcr(_) => "Copy the text in the picture",
+        Action::ReminderAdd => "Add reminder",
+        Action::ReminderDone(_) => "Done",
+        Action::ActivityDismiss(_) => "Remove",
+        Action::AgentStop(_) => "Stop",
+        Action::AgentOpen(_) => "Open Claude",
+        Action::AgentNewChat(_) => "New chat in this folder",
+        Action::SpeakerMute if glyph == G_MUTED => "Unmute",
+        Action::SpeakerMute => "Mute",
+        Action::Widget(WidgetAction::FocusTimer) if glyph == "\u{E768}" => "Start",
+        Action::Widget(WidgetAction::FocusTimer) => "Pause",
+        Action::Widget(WidgetAction::FocusReset) => "Reset",
+        Action::Widget(WidgetAction::PlayToggle) => "Show less",
+        _ => return None,
+    })
 }
 
 /// A pill button with an icon and a label.
@@ -575,6 +619,57 @@ fn push_clipped(sc: &Scroller, hits: &mut Vec<Hit>, rect: Rect, action: Action) 
     }
 }
 
+/// The question after a "Delete all" button, in place of the row that had the button: the
+/// question on the left, then Cancel and a red "Delete all".
+pub fn confirm_bar(
+    f: &mut Frame<'_>,
+    cx: &Ctx<'_>,
+    rect: Rect,
+    question: &str,
+    hits: &mut Vec<Hit>,
+) {
+    let k = cx.k;
+    let (l, t, r, b) = rect;
+    let h = b - t;
+    f.fill_pill(&rounded(rect, h / 2.0), RED.with_alpha(0.14 * cx.alpha));
+    let yes_w = f.measure("Delete all", 12.0 * k, true) + 24.0 * k;
+    let no_w = f.measure("Cancel", 12.0 * k, true) + 22.0 * k;
+    let pad = 3.0 * k;
+    let yes = (r - pad - yes_w, t + pad, r - pad, b - pad);
+    let no = (yes.0 - 4.0 * k - no_w, t + pad, yes.0 - 4.0 * k, b - pad);
+    f.text(
+        question,
+        l + 12.0 * k,
+        t,
+        no.0 - 6.0 * k,
+        b,
+        label(12.0 * k, true, cx.text(), Align::Left),
+    );
+    button(f, cx, no, "", "Cancel", false, Action::ClearNo, hits);
+    let hot = cx.hovered(yes);
+    f.fill_pill(
+        &rounded(yes, (yes.3 - yes.1) / 2.0),
+        RED.with_alpha(if hot { 1.0 } else { 0.88 } * cx.alpha),
+    );
+    f.text(
+        "Delete all",
+        yes.0,
+        yes.1,
+        yes.2,
+        yes.3,
+        label(
+            12.0 * k,
+            true,
+            Rgba::rgb(0xFFFFFF).fade(cx.alpha),
+            Align::Center,
+        ),
+    );
+    hits.push(Hit {
+        rect: yes,
+        action: Action::ClearYes,
+    });
+}
+
 /// A short grey note in the middle of an area.
 fn note(f: &mut Frame<'_>, cx: &Ctx<'_>, rect: Rect, text: &str) {
     f.text_wrapped(
@@ -615,27 +710,37 @@ pub fn clipboard(
         );
         return 0.0;
     }
-    // Search box and "clear" button.
+    // Search box and "Delete all" button; after a click on it, the question in their place.
     let row_h = 28.0 * k;
-    text_field(
-        f,
-        cx,
-        (cl, ct, cr - 34.0 * k, ct + row_h),
-        Field::ClipSearch,
-        "Search clipboard",
-        Some(G_SEARCH),
-        hits,
-    );
-    icon_button(
-        f,
-        cx,
-        (cr - 14.0 * k, ct + row_h / 2.0),
-        28.0 * k,
-        G_DELETE,
-        cx.dim(),
-        Action::ClipClear,
-        hits,
-    );
+    if c.confirm_clear {
+        confirm_bar(
+            f,
+            cx,
+            (cl, ct, cr, ct + row_h),
+            "Delete all copies? Pinned ones stay.",
+            hits,
+        );
+    } else {
+        text_field(
+            f,
+            cx,
+            (cl, ct, cr - 34.0 * k, ct + row_h),
+            Field::ClipSearch,
+            "Search clipboard",
+            Some(G_SEARCH),
+            hits,
+        );
+        icon_button(
+            f,
+            cx,
+            (cr - 14.0 * k, ct + row_h / 2.0),
+            28.0 * k,
+            G_DELETE,
+            cx.dim(),
+            Action::ClipClear,
+            hits,
+        );
+    }
     // Sub-tab chips.
     let chip_top = ct + row_h + 7.0 * k;
     let chip_h = 22.0 * k;
@@ -1614,7 +1719,7 @@ pub fn home(f: &mut Frame<'_>, cx: &Ctx<'_>, (cl, ct, cr, cb): Rect, hits: &mut 
         let rect = (l, t, r, b);
         f.fill_pill(&rounded(rect, 14.0 * k), cx.wash(0.07));
         let mut tile_hits = Vec::new();
-        widgets::paint_tile(f, cx, w.shown[i], i, rect, &mut tile_hits);
+        widgets::paint_tile(f, cx, w.shown[i], rect, &mut tile_hits);
         for h in tile_hits {
             push_clipped(&sc, hits, h.rect, h.action);
         }

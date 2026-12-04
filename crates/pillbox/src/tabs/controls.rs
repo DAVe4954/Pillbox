@@ -299,6 +299,7 @@ fn link_list(
     let c = &cx.ui.controls;
     let l = &c.links;
     let (title, settings) = match panel {
+        LinkPanel::Wifi if l.location_off => ("Wi-Fi networks", "Location settings"),
         LinkPanel::Wifi => ("Wi-Fi networks", "More in Windows"),
         LinkPanel::Bluetooth => ("Paired devices", "Add in Windows"),
     };
@@ -359,6 +360,8 @@ fn wifi_rows<'a>(cx: &Ctx<'a>) -> (Vec<RowView<'a>>, &'static str) {
     let l = &c.links;
     let empty = if c.wifi == Some(false) {
         "Wi-Fi is off. Use the round switch on the card to turn it on."
+    } else if l.location_off {
+        "Windows shows the Wi-Fi list only to apps that may use Location. To see networks here, turn on Location for desktop apps (Location settings, above)."
     } else if !l.wifi_loaded {
         "Looking for networks…"
     } else if !l.wifi_adapter {

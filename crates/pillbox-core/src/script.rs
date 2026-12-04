@@ -1085,6 +1085,27 @@ pub fn until(now_ms: i64, at_ms: i64) -> String {
     }
 }
 
+// ---- connecting Claude Code ---------------------------------------------------------------------
+
+/// Whether a Claude Code settings file (`~\.claude\settings.json`) already runs Pillbox's
+/// hooks: any hook command that calls `pillboxctl`. A file that is not JSON counts as no.
+pub fn has_pillbox_hooks(settings_json: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(settings_json.trim_start_matches('\u{feff}')) else {
+        return false;
+    };
+    let Some(hooks) = v.get("hooks").and_then(Value::as_object) else {
+        return false;
+    };
+    hooks
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks")?.as_array())
+        .flatten()
+        .filter_map(|h| h.get("command")?.as_str())
+        .any(|c| c.to_lowercase().contains("pillboxctl"))
+}
+
 // ---- usage from the Claude account ----------------------------------------------------------------
 
 /// Where Pillbox asks for the Claude account's usage. Not a published API: it is what
@@ -1241,6 +1262,19 @@ pub fn parse_request(path: &str, body: &[u8], now_ms: i64) -> Result<Command, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pillbox_hooks_are_found_in_claude_settings() {
+        let ours = r#"{ "model": "opus", "hooks": { "Stop": [ { "hooks": [
+            { "type": "command", "command": "\"C:\\Pillbox\\pillboxctl.exe\" hook claude" } ] } ] } }"#;
+        assert!(has_pillbox_hooks(ours));
+        assert!(has_pillbox_hooks(&format!("\u{feff}{ours}")));
+        let others = r#"{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "notify.ps1" } ] } ] } }"#;
+        assert!(!has_pillbox_hooks(others));
+        assert!(!has_pillbox_hooks(r#"{ "model": "opus" }"#));
+        assert!(!has_pillbox_hooks("not json"));
+        assert!(!has_pillbox_hooks(r#"{ "hooks": 3 }"#));
+    }
     use serde_json::json;
 
     fn upd(agent: &str, session: &str, state: &str) -> AgentUpdate {

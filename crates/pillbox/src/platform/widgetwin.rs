@@ -27,7 +27,7 @@ use windows::{
 
 use super::{
     gfx::Renderer,
-    window::{Event, keyboard_message, module_instance, push_event, take_keyboard_for},
+    window::{Event, keyboard_message, module_instance, push_event},
 };
 
 /// Left, top, right, bottom in client pixels.
@@ -177,10 +177,6 @@ pub struct WidgetWindow {
 }
 
 impl WidgetWindow {
-    pub fn create(x: i32, y: i32, w: u32, h: u32) -> Result<Self> {
-        Self::create_with(x, y, w, h, None)
-    }
-
     /// A window whose right edge can be dragged to change its width (between `min_w` and
     /// `max_w`; the height stays `h`).
     pub fn create_resizable(
@@ -284,11 +280,6 @@ impl WidgetWindow {
 
     pub fn id(&self) -> isize {
         self.hwnd.0 as isize
-    }
-
-    /// Take the keyboard for a text box in this widget (right after the user clicked it).
-    pub fn take_keyboard(&self, from: &mut Option<isize>) -> bool {
-        take_keyboard_for(self.hwnd, from)
     }
 
     /// Where the buttons are (client pixels), so presses on them click instead of drag.

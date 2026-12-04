@@ -63,6 +63,11 @@ pub(super) struct Script {
     usage_ok: bool,
     /// Why the last account usage request gave no numbers ("Sign in to Claude again").
     pub usage_problem: Option<&'static str>,
+    /// Claude Code's settings run Pillbox's hooks (read when the Activity tab opens).
+    pub claude_hooked: bool,
+    /// "Connect Claude Code" is working, and what went wrong the last time.
+    pub connecting: bool,
+    pub connect_error: Option<String>,
 }
 
 impl Script {
@@ -405,6 +410,14 @@ impl App {
     pub(super) fn refresh_agent_presence(&mut self) {
         // The card's icon: the Claude app's own, loaded once through the shell.
         self.request_app_icon(tabs::CLAUDE_AUMID, None);
+        // The guide says whether Claude Code is connected yet (one small file read).
+        if !self.script.seen {
+            let hooked = crate::agents::claude_connected();
+            if hooked != self.script.claude_hooked {
+                self.script.claude_hooked = hooked;
+                self.dirty = true;
+            }
+        }
         // Developer aid: PILLBOX_FAKE_CLAUDE=0 / 1 pretends Claude is closed / running, so the
         // Offline card can be checked without quitting the real app.
         let running = match std::env::var("PILLBOX_FAKE_CLAUDE").as_deref() {
@@ -505,6 +518,7 @@ impl App {
             Action::AgentStop(uid) => self.agent_stop(uid),
             Action::AgentNewChat(uid) => self.agent_new_chat(uid),
             Action::AgentOpen(_) => self.open_claude_app(),
+            Action::AgentConnect => self.connect_claude(),
             Action::AgentExpand(uid) => {
                 self.script.expanded = (self.script.expanded != Some(uid)).then_some(uid);
                 self.dirty = true;
@@ -528,6 +542,41 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// "Connect Claude Code" in the guide: `pillboxctl hooks claude --apply`, on a worker.
+    fn connect_claude(&mut self) {
+        if self.script.connecting {
+            return;
+        }
+        self.script.connecting = true;
+        self.script.connect_error = None;
+        self.dirty = true;
+        let tx = self.jobs_tx.clone();
+        let waker = self.window.waker();
+        let spawned = std::thread::Builder::new()
+            .name("connect-claude".into())
+            .spawn(move || {
+                let _ = tx.send(super::Job::ClaudeConnected(crate::agents::connect_claude()));
+                waker.wake();
+            });
+        if let Err(e) = spawned {
+            self.script.connecting = false;
+            self.script.connect_error = Some(format!("Could not start: {e}"));
+        }
+    }
+
+    pub(super) fn on_claude_connected(&mut self, result: Result<(), String>) {
+        self.script.connecting = false;
+        match result {
+            Ok(()) => {
+                self.script.claude_hooked = crate::agents::claude_connected();
+                self.script.connect_error = None;
+                self.show_toast(Toast::icon("\u{E73E}", "Claude Code connected"), TOAST_MS);
+            }
+            Err(why) => self.script.connect_error = Some(why),
+        }
+        self.dirty = true;
     }
 
     /// Bring the Claude desktop app to the front (starting it if needed). It is a packaged

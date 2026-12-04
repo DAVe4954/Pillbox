@@ -84,8 +84,6 @@ A grid of small tiles you choose in Settings: **clock**, **world clocks**, **day
 
 <p align="center"><img src="docs/images/home-widgets.png" alt="The Home tab in the Aurora theme with a day clock, focus timer, battery, PC stats and year progress" width="420"></p>
 
-Drag a widget out with its small corner button and it **pops out onto the desktop** as its own floating tile (right-click it to close).
-
 **Weather.** With the *detailed* weather look (Settings > Home & widgets), **click the Weather tile to expand it**: today's temperatures from 6:00 to 21:00 appear as a small curve (the hour you are in is highlighted), and below them the next five days, each with the weekday, the weather, the high and low and the chance of rain.
 
 <p align="center"><img src="docs/images/weather.png" alt="The Weather tile expanded in the Midnight theme: now 5 degrees and overcast, a curve of today's temperatures from 6:00 to 21:00, and five day cards from Monday to Friday" width="420"></p>
@@ -145,7 +143,7 @@ One card each for **CPU**, **GPU**, **memory**, **disk activity**, **network spe
 
 ### Activity (coding assistants)
 
-For people who use **Claude Code** or **Codex**: shows what each assistant is doing in each session (working, waiting for you, finished), your usage limits, and lets you **Allow** or **Deny** a permission question right on the pill. The tab appears once an assistant is connected. Connecting one is explicit and never automatic: see the command-line helper in [docs/REFERENCE.md](docs/REFERENCE.md) (`pillboxctl hooks claude --apply`).
+For people who use **Claude Code** or **Codex**: shows what each assistant is doing in each session (working, waiting for you, finished), your usage limits, and lets you **Allow** or **Deny** a permission question right on the pill. Until an assistant has connected, the tab shows a short guide with a **Connect Claude Code** button (also in Settings > Agents). Connecting is never automatic: the button adds Pillbox to Claude Code's settings file and keeps a backup of it. The command-line way is in [docs/REFERENCE.md](docs/REFERENCE.md) (`pillboxctl hooks claude --apply`).
 
 <p align="center"><img src="docs/images/activity.png" alt="The Activity tab in the Lava theme: a Claude Code card saying Needs you, and three sessions (waiting, working, done)" width="420"></p>
 
@@ -232,6 +230,7 @@ Pillbox is built to keep everything local.
   - *Lyrics* send the song's title, artist and length to `lrclib.net`, once per song.
   - *Online widgets* (off by default) ping a host, ask for currency rates or air quality, or visit the websites you list.
   - *Claude usage numbers* (off by default; Settings > Agents) read your own Claude sign-in file on your PC to ask Anthropic for your usage.
+  - *Updates* (on by default; Settings > About) ask `api.github.com` for the newest Pillbox version number when Settings opens and once a day. An update is downloaded only when you click **Update now**.
 - *Phone transfer* and the command-line helper talk only inside your own network or on your own PC, with a random one-time token.
 - Pillbox can optionally be **hidden from screenshots and screen recordings** (Settings).
 
@@ -245,7 +244,7 @@ The long technical notes on every one of these, including exactly how phone tran
   - Windows notifications on the pill may not be allowed on every Windows 10 PC.
   - Windows versions before Windows 10 1809, and other systems, are not supported.
 - **Not signed.** Windows shows a one-time "protected your PC" warning (see [Download](#download-and-start-it-the-easy-way)).
-- **No automatic updates.** You replace the files yourself (see [Updating and removing it](#updating-and-removing-it)).
+- **Updates are not installed on their own.** When a new version is out, the gear on the card gets a dot and Settings shows **Update to …**; one click installs it (see [Updating and removing it](#updating-and-removing-it)).
 - **Full-screen games:** nothing can draw over a game that uses *exclusive* full screen. Pillbox then hides or shows its stats strip according to your setting; games in "borderless" or "windowed full screen" mode work best.
 - **Bluetooth Connect / Disconnect** works for audio devices (headphones, earbuds, speakers). Other devices only show their state.
 - **Wi-Fi list:** it uses Windows' own Wi-Fi interface and joins only networks Windows already knows. It has not been tried on every kind of Wi-Fi adapter.
@@ -260,7 +259,9 @@ The long technical notes on every one of these, including exactly how phone tran
 
 **Windows asks about the firewall.** Only when you use *Phone transfer* for the first time. Allow **Private networks** only. If nothing appears and the phone can't reach the page, see "Phone transfer and the Windows firewall" in [docs/REFERENCE.md](docs/REFERENCE.md).
 
-**The Wi-Fi card says "No Wi-Fi adapter".** The PC has no Wi-Fi (a desktop on a cable, for example). Windows may also need **Location** switched on (Settings > Privacy & security > Location) before apps can list nearby Wi-Fi networks.
+**The Wi-Fi card says "No Wi-Fi adapter".** The PC has no Wi-Fi (a desktop on a cable, for example).
+
+**The Wi-Fi list stays empty, or Windows asks about my location.** Windows 11 treats the list of nearby Wi-Fi networks as location. Pillbox asks for it at most once, on its very first start; if you said no, or Location is off, the list stays empty and the rest of Pillbox works as usual. To see networks, turn on **Location** and **Let desktop apps access your location** (Windows Settings > Privacy & security > Location; the Wi-Fi list has a link there).
 
 **Bluetooth "Connect" does nothing.** The device must be switched on and in range. Pillbox can only connect/disconnect audio devices (headphones, speakers); other devices show their state only.
 
@@ -272,7 +273,7 @@ The long technical notes on every one of these, including exactly how phone tran
 
 ## Updating and removing it
 
-- **Update:** download the newest `Pillbox-Setup-<version>.exe` from Releases and run it. It replaces the old version and keeps your settings.
+- **Update:** from version 0.1.5 on, click **Update to …** in Settings (or **Update now** on its About page). Pillbox downloads the new installer from this page, checks it, closes, updates itself and starts again; your settings stay. You can also download the newest `Pillbox-Setup-<version>.exe` from Releases and run it (needed once to get from 0.1.4 or older to 0.1.5).
 - **Remove:** Windows **Settings > Apps > Installed apps > Pillbox > Uninstall**. This also removes the start-with-Windows entry. To erase every trace, also delete `%APPDATA%\Pillbox` and `%LOCALAPPDATA%\Pillbox`.
 - If you used the name **Island** before (an earlier version), Pillbox copies your old settings and data over the first time it starts, and moves the *Start with Windows* entry to the new name. The old folder is left alone and can be deleted.
 

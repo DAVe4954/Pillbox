@@ -43,6 +43,9 @@ allows. Nothing in these terms limits liability that cannot be limited by law.
   - **Website check and ping:** the addresses you add are contacted directly.
   - **Claude usage numbers** (off by default): Pillbox reads your own Claude sign-in file on your
     PC and asks Anthropic for your usage, as the Claude apps themselves do.
+  - **Updates** (on by default, can be switched off in Settings > About): Pillbox asks GitHub
+    (api.github.com) for the newest version number when Settings opens and once a day. A new
+    version is downloaded from GitHub only when you click **Update now**.
 - These services have their own terms and privacy policies. The author does not control them
   and is not responsible for them.
 - **Phone transfer** opens a small server on your home network only while you use it, protected

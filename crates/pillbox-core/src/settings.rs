@@ -150,13 +150,13 @@ pub enum Visualizer {
     /// No bars at all.
     Off,
     /// Square cells stacked from the bottom, like an old level meter.
-    #[default]
     PixelBars,
     /// Rounded bars growing up and down from the middle.
     RoundedBars,
     /// Rounded bars standing on the bottom, like an equalizer.
     Equalizer,
     /// Rounded bars swelling from the centre outwards (lowest band in the middle).
+    #[default]
     Burst,
     /// A smooth sound wave mirrored around the middle.
     Wave,
@@ -339,7 +339,7 @@ impl Default for Behavior {
             reopen_tab: ReopenTab::Last,
             clock_24h: true,
             pill_clock: PillClock::Time,
-            visualizer: Visualizer::PixelBars,
+            visualizer: Visualizer::Burst,
             start_greeting: true,
         }
     }
@@ -372,7 +372,7 @@ impl Default for Appearance {
         Self {
             surface: Surface::Black,
             accent: "#7C5CFF".into(),
-            app_theme: AppTheme::Default,
+            app_theme: AppTheme::MonoFade,
             glass_blur: 0.5,
             hide_from_capture: false,
             resting_face: RestingFace::Time,
@@ -430,12 +430,13 @@ impl Default for FadeSettings {
             at,
         };
         Self {
+            // Deep teal through black into dark red.
             stops: vec![
-                stop("#2B1C6B", 0.0),
-                stop("#7A2C7E", 0.55),
-                stop("#B8455A", 1.0),
+                stop("#003854", 0.0),
+                stop("#000000", 0.64),
+                stop("#460000", 1.0),
             ],
-            angle: 20.0,
+            angle: 19.0,
             softness: 1.0,
             opacity: 1.0,
         }
@@ -670,10 +671,10 @@ pub enum SourceMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgressStyle {
-    #[default]
     Line,
     Bar,
     Dots,
+    #[default]
     Wave,
     Segments,
 }
@@ -734,7 +735,7 @@ impl Default for Music {
             pill_colors: true,
             reactive_background: true,
             art_background: true,
-            progress_style: ProgressStyle::Line,
+            progress_style: ProgressStyle::Wave,
             lyrics: false,
         }
     }
@@ -1149,6 +1150,7 @@ pub struct Settings {
     pub phone: Phone,
     pub script: Script,
     pub notifications: Notifications,
+    pub updates: Updates,
     pub app_rules: Vec<AppRule>,
 }
 
@@ -1206,6 +1208,9 @@ pub struct Notifications {
     /// How long new notifications stay stacked on the closed pill, seconds, 1..60. Turning the
     /// wheel over the stack holds it for this long again.
     pub stack_seconds: u32,
+    /// How long a notification stays on the Notifications tab, hours: one of
+    /// `NOTE_KEEP_CHOICES`; 0 = for as long as Windows keeps it.
+    pub keep_hours: u32,
     /// Rules for single apps, matched by the app's name or its app id (see `NoteRule`).
     pub rules: Vec<NoteRule>,
 }
@@ -1215,8 +1220,42 @@ impl Default for Notifications {
         Self {
             enabled: false,
             stack_seconds: 6,
+            keep_hours: NOTE_KEEP_HOURS,
             rules: Vec::new(),
         }
+    }
+}
+
+/// How long notifications stay on the Notifications tab, in hours (0 = as long as Windows
+/// keeps them in its own notification centre).
+pub const NOTE_KEEP_CHOICES: [u32; 5] = [1, 24, 72, 168, 0];
+pub const NOTE_KEEP_HOURS: u32 = 24;
+
+/// "1 hour", "1 day", "3 days", "1 week", "As long as Windows keeps them".
+pub fn note_keep_label(hours: u32) -> String {
+    match hours {
+        0 => "As long as Windows keeps them".into(),
+        1 => "1 hour".into(),
+        h if h % 168 == 0 && h / 168 == 1 => "1 week".into(),
+        h if h % 168 == 0 => format!("{} weeks", h / 168),
+        24 => "1 day".into(),
+        h if h % 24 == 0 => format!("{} days", h / 24),
+        h => format!("{h} hours"),
+    }
+}
+
+/// Looking for a newer Pillbox on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Ask GitHub for the newest release when the Settings window opens and once a day. Only
+    /// the version number is fetched; an update is downloaded only when asked for.
+    pub check: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { check: true }
     }
 }
 
@@ -1550,6 +1589,13 @@ impl Settings {
         tidy_names(&mut sc.hidden_agents);
         let nt = &mut self.notifications;
         nt.stack_seconds = nt.stack_seconds.clamp(1, 60);
+        if !NOTE_KEEP_CHOICES.contains(&nt.keep_hours) {
+            warnings.push(format!(
+                "`notifications.keep_hours` = {} is not 1, 24, 72, 168 or 0; using {NOTE_KEEP_HOURS}",
+                nt.keep_hours
+            ));
+            nt.keep_hours = NOTE_KEEP_HOURS;
+        }
         for r in &mut nt.rules {
             r.app = r.app.trim().to_string();
         }
@@ -1800,7 +1846,7 @@ mod tests {
         assert_eq!(r.music, MusicReveal::WhilePlaying);
         assert!(r.notifications && r.flashes && r.calls && r.reminders && r.notices);
         assert!(s.music.reactive_background);
-        assert_eq!(s.appearance.app_theme, AppTheme::Default);
+        assert_eq!(s.appearance.app_theme, AppTheme::MonoFade);
         assert_eq!(s.appearance.clock, ClockLook::default());
         let (s, w) = parse(
             r##"{ "layout": { "hidden_until_hover": true,
@@ -1826,7 +1872,7 @@ mod tests {
         let (s, w) = parse(
             r#"{ "appearance": { "app_theme": "neon" }, "layout": { "reveal": { "music": "always" } } }"#,
         );
-        assert_eq!(s.appearance.app_theme, AppTheme::Default);
+        assert_eq!(s.appearance.app_theme, AppTheme::MonoFade);
         assert_eq!(s.layout.reveal.music, MusicReveal::WhilePlaying);
         assert_eq!(w.len(), 2);
     }
@@ -1984,8 +2030,49 @@ mod tests {
         assert_eq!(s.music.progress_style, ProgressStyle::Wave);
         assert!(s.music.lyrics && !s.popups.lock_keys);
         let (s, w) = parse(r#"{ "music": { "progress_style": "zigzag" } }"#);
-        assert_eq!(s.music.progress_style, ProgressStyle::Line);
+        assert_eq!(s.music.progress_style, ProgressStyle::Wave);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn fresh_installs_get_burst_wave_and_mono_fade() {
+        let s = Settings::default();
+        assert_eq!(s.behavior.visualizer, Visualizer::Burst);
+        assert_eq!(s.music.progress_style, ProgressStyle::Wave);
+        assert_eq!(s.appearance.app_theme, AppTheme::MonoFade);
+        let colors: Vec<&str> = s
+            .appearance
+            .fade
+            .stops
+            .iter()
+            .map(|st| st.color.as_str())
+            .collect();
+        assert_eq!(colors, ["#003854", "#000000", "#460000"]);
+        // A file that names its own choices keeps them.
+        let (s, w) = parse(
+            r#"{ "behavior": { "visualizer": "pixel_bars" }, "music": { "progress_style": "line" },
+                 "appearance": { "app_theme": "default" } }"#,
+        );
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.behavior.visualizer, Visualizer::PixelBars);
+        assert_eq!(s.music.progress_style, ProgressStyle::Line);
+        assert_eq!(s.appearance.app_theme, AppTheme::Default);
+    }
+
+    #[test]
+    fn notifications_keep_time_is_one_of_the_choices() {
+        assert_eq!(Settings::default().notifications.keep_hours, 24);
+        let (s, w) = parse(r#"{ "notifications": { "keep_hours": 0 } }"#);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.notifications.keep_hours, 0);
+        let (s, w) = parse(r#"{ "notifications": { "keep_hours": 5 } }"#);
+        assert_eq!((s.notifications.keep_hours, w.len()), (24, 1));
+        assert_eq!(note_keep_label(1), "1 hour");
+        assert_eq!(note_keep_label(24), "1 day");
+        assert_eq!(note_keep_label(72), "3 days");
+        assert_eq!(note_keep_label(168), "1 week");
+        assert_eq!(note_keep_label(0), "As long as Windows keeps them");
+        assert!(Settings::default().updates.check);
     }
 
     #[test]

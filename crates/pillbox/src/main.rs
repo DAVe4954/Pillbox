@@ -5,6 +5,7 @@
 // No console window in release builds; debug builds keep it for log output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod app;
 mod faces;
 mod lyrics;
@@ -15,6 +16,7 @@ mod script;
 mod settings_ui;
 mod store;
 mod tabs;
+mod update;
 mod widgets;
 
 use std::{fs, path::PathBuf, sync::Mutex};

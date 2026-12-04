@@ -476,7 +476,7 @@ pub fn segmented_enabled<T: PartialEq + Copy>(
     changed
 }
 
-fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
+pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.fonts(|f| {
         f.layout_no_wrap(text.to_string(), font.clone(), TEXT)
             .size()

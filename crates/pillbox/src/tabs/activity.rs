@@ -27,10 +27,22 @@ const CLAUDE_OFFLINE_H: f32 = 56.0;
 const CLAUDE_NO_LIMITS_H: f32 = 80.0;
 const CLAUDE_LIMITS_H: f32 = 108.0;
 
+/// How to connect Claude Code, step by step (the Activity tab's guide and Settings > Agents).
+pub const CONNECT_STEPS: [&str; 3] = [
+    "Click Connect. Pillbox adds itself to Claude Code's settings, and keeps a backup of them.",
+    "Start a new chat in Claude Code: type claude in a terminal, or use the Code tab of the Claude app.",
+    "Its work shows up on the Activity tab (working, needs you, done); a Flash on the pill says when it is done.",
+];
+
+/// Height of the guide card.
+const GUIDE_H: f32 = 184.0;
+
 enum Row<'a> {
     Heading(&'static str),
     /// The card about Claude as a whole: status, what it does, usage limits.
     Claude,
+    /// No agent has connected yet: how to connect Claude Code.
+    Guide,
     /// The limits line of one agent kind.
     Limits(&'a str),
     Agent(&'a Agent),
@@ -190,6 +202,90 @@ fn claude_card_row(
             when = format!("as of {}", ago(now, u.updated_ms));
         }
         limit_bar(f, cx, (il, rt, ir, rb), name, *limit, &when);
+    }
+}
+
+/// The guide shown until an agent has connected: what the tab is for, three numbered steps,
+/// and a button that does step one.
+fn guide_row(f: &mut Frame<'_>, cx: &Ctx<'_>, sc: &Scroller, rect: Rect, hits: &mut Vec<Hit>) {
+    let k = cx.k;
+    let a = &cx.ui.activity;
+    let (l, t, r, b) = rect;
+    f.fill_pill(&rounded(rect, 14.0 * k), cx.wash(0.07));
+    f.text(
+        "Connect Claude Code",
+        l + 14.0 * k,
+        t + 11.0 * k,
+        r - 14.0 * k,
+        t + 30.0 * k,
+        label(14.0 * k, true, cx.text(), Align::Left),
+    );
+    let step_h = 34.0 * k;
+    for (i, step) in CONNECT_STEPS.iter().enumerate() {
+        let top = t + 38.0 * k + step_h * i as f32;
+        let (nx, ny, nr) = (l + 24.0 * k, top + 9.0 * k, 9.0 * k);
+        f.fill_ellipse(nx, ny, nr, nr, cx.accent().with_alpha(0.9 * cx.alpha));
+        f.text(
+            &(i + 1).to_string(),
+            nx - nr,
+            ny - nr,
+            nx + nr,
+            ny + nr,
+            label(10.5 * k, true, cx.on_accent(), Align::Center),
+        );
+        f.text_wrapped(
+            step,
+            l + 42.0 * k,
+            top,
+            r - 14.0 * k,
+            top + step_h,
+            label(11.5 * k, false, cx.text(), Align::Left),
+        );
+    }
+    let row = (l + 14.0 * k, b - 40.0 * k, r - 14.0 * k, b - 12.0 * k);
+    if a.claude_hooked && !a.connecting {
+        f.text(
+            G_CHECK,
+            row.0,
+            row.1,
+            row.0 + 18.0 * k,
+            row.3,
+            icon(12.0 * k, GREEN.fade(cx.alpha)),
+        );
+        f.text(
+            "Connected. Start a new chat in Claude Code to see it here.",
+            row.0 + 22.0 * k,
+            row.1,
+            row.2,
+            row.3,
+            label(12.0 * k, true, cx.text(), Align::Left),
+        );
+        return;
+    }
+    let w = 190.0 * k;
+    let btn = (row.0, row.1, row.0 + w, row.3);
+    let text = if a.connecting {
+        "Connecting…"
+    } else {
+        "Connect Claude Code"
+    };
+    // Drawn either way; clickable only while it is fully in view and not already working.
+    let mut unclickable = Vec::new();
+    let target = if !a.connecting && sc.clip_hit(btn) == Some(btn) {
+        hits
+    } else {
+        &mut unclickable
+    };
+    button(f, cx, btn, G_SYNC, text, true, Action::AgentConnect, target);
+    if let Some(why) = a.connect_error {
+        f.text_wrapped(
+            why,
+            btn.2 + 10.0 * k,
+            row.1 - 4.0 * k,
+            row.2,
+            row.3 + 4.0 * k,
+            label(10.5 * k, false, AMBER.fade(cx.alpha), Align::Left),
+        );
     }
 }
 
@@ -401,7 +497,12 @@ pub fn activity(
             kinds.push(kind);
         }
     }
-    if !claude_card && agents.is_empty() && board.statuses.is_empty() && kinds.is_empty() {
+    if !claude_card
+        && !a.guide
+        && agents.is_empty()
+        && board.statuses.is_empty()
+        && kinds.is_empty()
+    {
         note(
             f,
             cx,
@@ -411,6 +512,10 @@ pub fn activity(
         return 0.0;
     }
     let mut rows: Vec<(Row<'_>, f32)> = Vec::new();
+    // Until something has connected, how to connect comes first.
+    if a.guide {
+        rows.push((Row::Guide, GUIDE_H * k));
+    }
     if claude_card {
         let summary = board.kind_summary("claude", a.claude_running);
         let h = if summary.status == KindStatus::Offline {
@@ -468,6 +573,7 @@ pub fn activity(
                 label(11.0 * k, true, cx.dim(), Align::Left),
             ),
             Row::Claude => claude_card_row(f, cx, &sc, rect, hits),
+            Row::Guide => guide_row(f, cx, &sc, rect, hits),
             Row::Limits(kind) if has_limits(kind, board) => {
                 limits_row(f, cx, rect, kind, board, a.now_ms);
             }

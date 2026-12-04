@@ -2,7 +2,7 @@
 //! (`UserNotificationListener`); this module keeps the list, tells which ones just arrived (for
 //! the stack on the closed pill) and cleans their text. No Windows types in here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::settings::{NoteMode, NoteRule};
 
@@ -111,6 +111,12 @@ struct Tracked {
 pub struct NoteStore {
     items: Vec<Tracked>,
     primed: bool,
+    /// Deleted here: left out of every later reading while Windows still has them. An id leaves
+    /// this set once Windows no longer lists it.
+    gone: HashSet<u32>,
+    /// Older than the keep time: left out too, but they come back (as old news, never on the
+    /// pill) if the keep time is made longer.
+    aged: HashSet<u32>,
 }
 
 /// What one reading changed.
@@ -126,8 +132,32 @@ pub struct Synced {
 const MAX_KEPT: usize = 100;
 
 impl NoteStore {
-    /// Take a new reading of the notification centre.
-    pub fn sync(&mut self, mut incoming: Vec<Note>, now_ms: i64) -> Synced {
+    /// Take a new reading of the notification centre (keeping every notification, however old).
+    pub fn sync(&mut self, incoming: Vec<Note>, now_ms: i64) -> Synced {
+        self.sync_keep(incoming, now_ms, None)
+    }
+
+    /// Take a new reading; notifications posted more than `keep_ms` ago are left out.
+    pub fn sync_keep(
+        &mut self,
+        mut incoming: Vec<Note>,
+        now_ms: i64,
+        keep_ms: Option<i64>,
+    ) -> Synced {
+        // Ids Windows no longer has can never come back as the same notification.
+        self.gone.retain(|id| incoming.iter().any(|n| n.id == *id));
+        self.aged.retain(|id| incoming.iter().any(|n| n.id == *id));
+        incoming.retain(|n| !self.gone.contains(&n.id));
+        if let Some(keep) = keep_ms {
+            let aged = &mut self.aged;
+            incoming.retain(|n| {
+                let fresh = now_ms - n.created_ms <= keep;
+                if !fresh {
+                    aged.insert(n.id);
+                }
+                fresh
+            });
+        }
         incoming.sort_by(|a, b| {
             b.created_ms
                 .cmp(&a.created_ms)
@@ -140,11 +170,12 @@ impl NoteStore {
             .into_iter()
             .map(|note| match known.get(&note.id) {
                 Some(t) if t.note == note => (*t).clone(),
-                // The same id with other text is a replaced notification: it arrives again.
-                _ if !self.primed => Tracked {
+                // Back after the keep time was made longer: old news, not an arrival.
+                _ if !self.primed || self.aged.remove(&note.id) => Tracked {
                     note,
                     arrived_ms: None,
                 },
+                // The same id with other text is a replaced notification: it arrives again.
                 _ => {
                     arrived += 1;
                     Tracked {
@@ -163,6 +194,40 @@ impl NoteStore {
     /// Forget everything (the mirror was turned off).
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Take one notification off the list (it was deleted). False if it was not there.
+    pub fn delete(&mut self, id: u32) -> bool {
+        let before = self.items.len();
+        self.items.retain(|t| t.note.id != id);
+        if self.items.len() == before {
+            return false;
+        }
+        self.gone.insert(id);
+        true
+    }
+
+    /// Take every notification off the list; returns their ids.
+    pub fn delete_all(&mut self) -> Vec<u32> {
+        let ids: Vec<u32> = self.items.iter().map(|t| t.note.id).collect();
+        self.gone.extend(ids.iter().copied());
+        self.items.clear();
+        ids
+    }
+
+    /// Take notifications posted more than `keep_ms` ago off the list (Windows keeps them).
+    /// Returns true when any went.
+    pub fn expire(&mut self, now_ms: i64, keep_ms: i64) -> bool {
+        let before = self.items.len();
+        let aged = &mut self.aged;
+        self.items.retain(|t| {
+            let fresh = now_ms - t.note.created_ms <= keep_ms;
+            if !fresh {
+                aged.insert(t.note.id);
+            }
+            fresh
+        });
+        self.items.len() != before
     }
 
     /// Every notification, newest first.
@@ -370,6 +435,52 @@ mod tests {
         assert_eq!((gone.changed, gone.arrived, s.len()), (true, 0, 1));
         let replaced = s.sync(vec![note(2, "B", "b, edited", 20)], 2000);
         assert_eq!((replaced.changed, replaced.arrived), (true, 1));
+    }
+
+    #[test]
+    fn deleted_notifications_stay_gone_while_windows_still_lists_them() {
+        let mut s = NoteStore::default();
+        let list = vec![note(1, "A", "a", 10), note(2, "B", "b", 20)];
+        s.sync(list.clone(), 0);
+        assert!(s.delete(1));
+        assert!(!s.delete(1), "already gone");
+        // Windows has not removed it yet: the next reading leaves it out, quietly.
+        let again = s.sync(list.clone(), 1000);
+        assert_eq!(again.arrived, 0);
+        assert_eq!(s.notes().map(|n| n.id).collect::<Vec<_>>(), [2]);
+        // Once Windows drops it, the id is forgotten (a new notification may reuse it).
+        s.sync(vec![note(2, "B", "b", 20)], 2000);
+        let reused = s.sync(vec![note(2, "B", "b", 20), note(1, "C", "new", 30)], 3000);
+        assert_eq!(reused.arrived, 1);
+        assert_eq!(s.len(), 2);
+        // Delete all empties the list and keeps it empty.
+        let mut ids = s.delete_all();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2]);
+        assert!(s.is_empty());
+        s.sync(vec![note(2, "B", "b", 20), note(1, "C", "new", 30)], 4000);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn old_notifications_leave_the_list_after_the_keep_time() {
+        let hour = 3_600_000;
+        let mut s = NoteStore::default();
+        s.sync(
+            vec![note(1, "A", "old", 0), note(2, "B", "new", 5 * hour)],
+            5 * hour,
+        );
+        assert!(!s.expire(5 * hour, 24 * hour), "nothing is a day old yet");
+        assert!(s.expire(5 * hour, hour));
+        assert_eq!(s.notes().map(|n| n.id).collect::<Vec<_>>(), [2]);
+        // It does not come back with the next reading...
+        let both = vec![note(1, "A", "old", 0), note(2, "B", "new", 5 * hour)];
+        s.sync_keep(both.clone(), 5 * hour + 1000, Some(hour));
+        assert_eq!(s.len(), 1);
+        // ...unless the keep time is made longer, and then as old news, not on the pill.
+        let back = s.sync_keep(both, 5 * hour + 2000, Some(24 * hour));
+        assert_eq!((s.len(), back.arrived), (2, 0));
+        assert!(s.stack(5 * hour + 2001, 5000).is_empty());
     }
 
     #[test]

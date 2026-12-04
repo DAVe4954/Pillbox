@@ -127,8 +127,6 @@ struct FocusTimer {
 pub(super) struct Tools {
     pub(super) edits: Edits,
     pub(super) focus: Option<Field>,
-    /// The desktop widget window whose text box has the keyboard (None = Pillbox's).
-    pub(super) focus_widget: Option<isize>,
     /// The other app's window that had the keyboard before a text box took it.
     keyboard_return: Option<isize>,
     pub(super) pointer: Option<(f32, f32)>,
@@ -165,6 +163,18 @@ pub(super) struct Tools {
     pub(super) bluetooth: Vec<BtDevice>,
     pub(super) wifi_loaded: bool,
     pub(super) bluetooth_loaded: bool,
+    /// "Delete all" was clicked on this tab (Clipboard or Notifications): the question shows.
+    pub(super) confirm_clear: Option<Tab>,
+    /// The icon-only buttons of the last frame with their names, and the one the pointer
+    /// rests on (see `App::update_tip`).
+    pub(super) tips: Vec<crate::scene::Tip>,
+    pub(super) tip: Option<crate::scene::Tip>,
+    pub(super) tip_shown: bool,
+    /// Location is off for desktop apps, so the Wi-Fi list is not asked for (see
+    /// `refresh_wifi_list`).
+    pub(super) wifi_blocked: bool,
+    /// The first start ever: the Wi-Fi list may be asked for once even with Location off.
+    location_may_ask: bool,
     /// The list open under the cards of the Controls tab.
     pub(super) link_panel: Option<LinkPanel>,
     /// The network or device being switched, and what went wrong with the last switch.
@@ -198,20 +208,9 @@ pub(super) struct Tools {
     // Thumbnails of files and photos.
     pub(super) thumbs: ThumbLoader,
     requested: HashSet<u64>,
-    /// Widgets popped out onto the desktop.
-    popped: Vec<(WidgetKind, WidgetWindow)>,
     /// The System window (see `app/sysview.rs`).
     pub(super) sys_win: Option<WidgetWindow>,
-    /// The buttons each popped-out widget drew last, by window id.
-    popped_hits: HashMap<isize, Vec<crate::scene::Hit>>,
     pub(super) widgets_dirty: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PoppedSaved {
-    kind: WidgetKind,
-    x: i32,
-    y: i32,
 }
 
 fn clip_dir() -> Option<PathBuf> {
@@ -311,7 +310,6 @@ impl Tools {
         Self {
             edits,
             focus: None,
-            focus_widget: None,
             keyboard_return: None,
             pointer: None,
             pressed: None,
@@ -338,6 +336,12 @@ impl Tools {
             bluetooth: Vec::new(),
             wifi_loaded: false,
             bluetooth_loaded: false,
+            confirm_clear: None,
+            tips: Vec::new(),
+            tip: None,
+            tip_shown: false,
+            wifi_blocked: false,
+            location_may_ask: store::first_start(),
             link_panel: None,
             link_busy: None,
             link_note: None,
@@ -361,9 +365,7 @@ impl Tools {
             photo_index: 0,
             thumbs: ThumbLoader::start(waker),
             requested: HashSet::new(),
-            popped: Vec::new(),
             sys_win: None,
-            popped_hits: HashMap::new(),
             widgets_dirty: true,
         }
     }
@@ -403,10 +405,9 @@ impl App {
                 });
         }
         self.t.focus_timer.left = self.settings.widgets.focus_minutes * 60;
-        let saved: Vec<PoppedSaved> = store::load_json("widgets.json");
-        for w in saved {
-            self.open_widget_window(w.kind, w.x, w.y);
-        }
+        // Widgets could be popped out onto the desktop up to 0.1.4; their saved places are
+        // no longer used.
+        store::remove_data("widgets.json");
         self.check_reminders();
         self.refresh_widgets(false);
         self.window.set_timer(TIMER_ONLINE, 10 * 60 * 1000);
@@ -448,10 +449,8 @@ impl App {
         match tab {
             Tab::Music => s.music.enabled,
             Tab::Clipboard => s.clipboard.enabled,
-            // Empty for everyone without an agent, so it waits for the first one.
-            Tab::Activity => {
-                s.script.enabled && (self.script.seen || s.script.claude_account_usage)
-            }
+            // Until an agent has connected it shows how to connect Claude Code.
+            Tab::Activity => s.script.enabled,
             Tab::Notifications => s.notifications.enabled,
             _ => true,
         }
@@ -503,8 +502,8 @@ impl App {
                 if self.t.links.is_none() {
                     self.t.links = Links::start(self.window.waker());
                 }
+                self.refresh_wifi_list(false);
                 if let Some(l) = &self.t.links {
-                    l.refresh_wifi(false);
                     l.refresh_bluetooth();
                 }
                 self.t.volume = devices::speaker();
@@ -551,8 +550,7 @@ impl App {
         let shown = system_shown
             || (self.open
                 && self.tab == Tab::Home
-                && self.settings.widgets.shown.iter().any(stat_kind))
-            || self.t.popped.iter().any(|(k, _)| stat_kind(k));
+                && self.settings.widgets.shown.iter().any(stat_kind));
         if shown {
             let ms = if system_shown {
                 self.settings.widgets.system_refresh_ms
@@ -656,9 +654,11 @@ impl App {
             self.t.hovered_hit = hovered;
             self.dirty = true;
         }
+        self.update_tip();
     }
 
     pub(super) fn tools_mouse_left(&mut self) {
+        self.clear_tip();
         self.t.pressed = None;
         if self.t.pointer.take().is_some() {
             self.t.hovered_hit = None;
@@ -681,6 +681,7 @@ impl App {
     }
 
     pub(super) fn on_wheel(&mut self, x: f32, y: f32, delta: f32) {
+        self.clear_tip();
         if !self.open {
             // On the closed pill the wheel flips through stacked notifications.
             self.flip_stack(delta);
@@ -729,6 +730,7 @@ impl App {
         if self.pillbox_typing() {
             self.unfocus(true);
         }
+        self.t.confirm_clear = None;
         self.tab = tab;
         self.dirty = true;
         self.tab_shown();
@@ -787,42 +789,26 @@ impl App {
             || self.phone.showing()
     }
 
-    /// A text box in Pillbox itself (not in a desktop widget) has the keyboard.
+    /// A text box in Pillbox has the keyboard.
     pub(super) fn pillbox_typing(&self) -> bool {
-        self.t.focus.is_some() && self.t.focus_widget.is_none()
+        self.t.focus.is_some()
     }
 
-    /// Give a text box the keyboard. `widget` is the desktop widget window it is in, or None
-    /// for Pillbox.
-    fn focus_field_in(&mut self, field: Field, widget: Option<isize>) {
-        if self.t.focus == Some(field) && self.t.focus_widget == widget {
+    /// Give a text box the keyboard.
+    fn focus_field(&mut self, field: Field) {
+        if self.t.focus == Some(field) {
             return;
         }
         if self.t.focus.is_some() {
-            // Moving between Pillbox and a widget: keep the keyboard, just switch owner.
+            // Moving between boxes: keep the keyboard, just switch box.
             self.unfocus(false);
         }
-        let ret = &mut self.t.keyboard_return;
-        let taken = match widget {
-            None => self.window.take_keyboard(ret),
-            Some(id) => self
-                .t
-                .popped
-                .iter()
-                .find(|(_, w)| w.id() == id)
-                .is_some_and(|(_, w)| w.take_keyboard(ret)),
-        };
-        if !taken {
+        if !self.window.take_keyboard(&mut self.t.keyboard_return) {
             tracing::warn!("could not take the keyboard for a text box");
         }
         self.t.focus = Some(field);
-        self.t.focus_widget = widget;
         self.t.widgets_dirty = true;
         self.dirty = true;
-    }
-
-    fn focus_field(&mut self, field: Field) {
-        self.focus_field_in(field, None);
     }
 
     /// Leave the text box. `give_back` returns the keyboard to the app that had it.
@@ -833,7 +819,6 @@ impl App {
         if field == Field::Note {
             self.save_note();
         }
-        self.t.focus_widget = None;
         if give_back {
             self.window.give_back_keyboard(&mut self.t.keyboard_return);
         }
@@ -992,14 +977,10 @@ impl App {
                 }
             }
             Action::ClipOcr(id) => self.clip_ocr(id),
+            // Asks first: the question takes the search box's place.
             Action::ClipClear => {
-                let removed = self.t.clip.clear_unpinned();
-                self.forget_pictures(&removed);
-                self.save_clip_index();
-                self.show_toast(
-                    Toast::icon("\u{E74D}", "History cleared (pinned kept)"),
-                    TOAST_MS,
-                );
+                self.t.confirm_clear = Some(Tab::Clipboard);
+                self.unfocus(true);
             }
             Action::SnippetCopy(i) => {
                 if let Some(s) = self.settings.clipboard.snippets.get(i).cloned() {
@@ -1118,6 +1099,7 @@ impl App {
             }
             Action::LinkSettings(panel) => {
                 let page = match panel {
+                    LinkPanel::Wifi if self.t.wifi_blocked => "ms-settings:privacy-location",
                     LinkPanel::Wifi => "ms-settings:network-wifi",
                     LinkPanel::Bluetooth => "ms-settings:bluetooth",
                 };
@@ -1133,6 +1115,17 @@ impl App {
         }
         self.dirty = true;
         true
+    }
+
+    /// "Delete all" on the Clipboard tab, after the user said yes: every copy but the pinned.
+    pub(super) fn clear_clipboard(&mut self) {
+        let removed = self.t.clip.clear_unpinned();
+        self.forget_pictures(&removed);
+        self.save_clip_index();
+        self.show_toast(
+            Toast::icon("\u{E74D}", "History cleared (pinned kept)"),
+            TOAST_MS,
+        );
     }
 
     /// Right-click shortcuts: pin/unpin a clipboard item, the menu on a shelf file.
@@ -1280,12 +1273,41 @@ impl App {
     }
 
     /// Ask for the open list again (Wi-Fi also asks the adapter to scan).
-    fn refresh_links(&self) {
-        let Some(l) = &self.t.links else { return };
+    fn refresh_links(&mut self) {
         match self.t.link_panel {
-            Some(LinkPanel::Wifi) => l.refresh_wifi(true),
-            Some(LinkPanel::Bluetooth) => l.refresh_bluetooth(),
+            Some(LinkPanel::Wifi) => self.refresh_wifi_list(true),
+            Some(LinkPanel::Bluetooth) => {
+                if let Some(l) = &self.t.links {
+                    l.refresh_bluetooth();
+                }
+            }
             None => {}
+        }
+    }
+
+    /// Ask for the Wi-Fi networks, if Windows lets Pillbox see them without asking the user.
+    /// The list counts as location on Windows 11: with Location off for desktop apps, every
+    /// listing makes Windows ask "let Pillbox use your location?". So it is listed only while
+    /// Location is on, apart from one try on the very first start (Windows asks once then).
+    pub(super) fn refresh_wifi_list(&mut self, scan: bool) {
+        let on = links::location_on();
+        let ask_once = !on && self.t.location_may_ask;
+        self.t.wifi_blocked = !on && !ask_once;
+        if self.t.wifi_blocked {
+            self.t.wifi = WifiList {
+                adapter: true,
+                nets: Vec::new(),
+            };
+            self.t.wifi_loaded = true;
+            self.dirty = true;
+            return;
+        }
+        if ask_once {
+            self.t.location_may_ask = false;
+            tracing::info!("Location is off: listing Wi-Fi once (first start), Windows may ask");
+        }
+        if let Some(l) = &self.t.links {
+            l.refresh_wifi(scan);
         }
     }
 
@@ -1321,6 +1343,8 @@ impl App {
         }
         for update in updates {
             match update {
+                // A list asked for before Location was found off is not shown.
+                links::Update::Wifi(_) if self.t.wifi_blocked => {}
                 links::Update::Wifi(list) => {
                     self.t.wifi = list;
                     self.t.wifi_loaded = true;
@@ -1342,13 +1366,13 @@ impl App {
         self.poll_links();
         if let Some(state) = self.t.controls.as_ref().and_then(Controls::poll) {
             // A radio was switched (here or in Windows): its list changes with it.
-            if let Some(l) = &self.t.links {
-                if state.wifi != self.t.ctl.wifi {
-                    l.refresh_wifi(true);
-                }
-                if state.bluetooth != self.t.ctl.bluetooth {
-                    l.refresh_bluetooth();
-                }
+            if state.wifi != self.t.ctl.wifi && self.t.links.is_some() {
+                self.refresh_wifi_list(true);
+            }
+            if let Some(l) = &self.t.links
+                && state.bluetooth != self.t.ctl.bluetooth
+            {
+                l.refresh_bluetooth();
             }
             // While dragging, keep showing the value under the pointer.
             let brightness = if self
@@ -1907,7 +1931,6 @@ impl App {
                 self.t.todos.items.retain(|t| t.id != id);
                 self.save_todos();
             }
-            WidgetAction::PopOut(i) => self.pop_out_widget(i),
             WidgetAction::PhotoNext => self.next_photo(),
             WidgetAction::PlayToggle => {
                 self.t.play_open = !self.t.play_open;
@@ -2477,96 +2500,18 @@ impl App {
         });
     }
 
-    // ---- widgets on the desktop ---------------------------------------------------------------
-
-    fn widget_size(&self, kind: WidgetKind) -> (u32, u32) {
-        // Desktop widgets follow the screen's DPI, not Pillbox's size setting.
-        let k = self.monitor.dpi;
-        let w = if widgets::is_wide(kind, &self.t.wdata) {
-            352.0
-        } else {
-            176.0
-        };
-        ((w * k).round() as u32, (88.0 * k).round() as u32)
-    }
-
-    fn open_widget_window(&mut self, kind: WidgetKind, x: i32, y: i32) {
-        let (w, h) = self.widget_size(kind);
-        match WidgetWindow::create(x, y, w, h) {
-            Ok(win) => {
-                win.show();
-                self.t.popped.push((kind, win));
-                self.t.widgets_dirty = true;
-                self.dirty = true;
-            }
-            Err(e) => tracing::warn!("widget window: {e:#}"),
-        }
-    }
-
-    fn save_popped(&self) {
-        let list: Vec<PoppedSaved> = self
-            .t
-            .popped
-            .iter()
-            .map(|(kind, win)| {
-                let (x, y) = win.position();
-                PoppedSaved { kind: *kind, x, y }
-            })
-            .collect();
-        if let Err(e) = store::save_json("widgets.json", &list) {
-            tracing::warn!("widget positions not saved: {e:#}");
-        }
-    }
-
-    fn pop_out_widget(&mut self, index: usize) {
-        let Some(kind) = self.settings.widgets.shown.get(index).copied() else {
-            return;
-        };
-        let (w, _) = self.widget_size(kind);
-        // Just below Pillbox, centred on the pointer.
-        let (cx, _) = screen::cursor_pos().unwrap_or((self.win_pos.0, 0));
-        let y = self.win_pos.1 + self.win_size.1 as i32 + (8.0 * self.monitor.scale) as i32;
-        self.open_widget_window(kind, cx - w as i32 / 2, y);
-        self.save_popped();
-        self.sync_stats_timer();
-        self.show_toast(
-            Toast::icon("\u{E8A7}", "Drag it anywhere · right-click closes"),
-            2500,
-        );
-    }
+    // ---- the System window ---------------------------------------------------------------------
 
     pub(super) fn on_widget_moved(&mut self, id: isize) {
         if self.is_system_window(id) {
             self.on_system_moved();
-            return;
         }
-        self.save_popped();
     }
 
-    /// A button in a desktop widget was clicked.
+    /// A button in the System window was clicked.
     pub(super) fn on_widget_click(&mut self, id: isize, x: f32, y: f32) {
         if self.is_system_window(id) {
             self.on_system_click(x, y);
-            return;
-        }
-        let action = self
-            .t
-            .popped_hits
-            .get(&id)
-            .and_then(|hits| hits.iter().rev().find(|h| h.contains(x, y)))
-            .map(|h| h.action);
-        match action {
-            Some(Action::Focus(field)) => {
-                tracing::debug!("desktop widget click: {field:?} text box");
-                self.focus_field_in(field, Some(id));
-            }
-            Some(action) => {
-                tracing::debug!("desktop widget click: {action:?}");
-                self.act_tool(action, x, y);
-            }
-            // A click on the widget body while typing in it ends typing.
-            None if self.t.focus_widget == Some(id) => self.unfocus(true),
-            None => {}
         }
     }
 
@@ -2579,20 +2524,12 @@ impl App {
     pub(super) fn on_widget_close(&mut self, id: isize) {
         if self.is_system_window(id) {
             self.close_system_window();
-            return;
         }
-        if self.t.focus_widget == Some(id) {
-            self.unfocus(true);
-        }
-        self.t.popped_hits.remove(&id);
-        self.t.popped.retain(|(_, w)| w.id() != id);
-        self.save_popped();
-        self.sync_stats_timer();
     }
 
-    /// Redraw the desktop widgets when their data changed.
+    /// Redraw the System window when its data changed.
     pub(super) fn draw_widget_windows(&mut self) {
-        if !self.t.widgets_dirty || (self.t.popped.is_empty() && self.t.sys_win.is_none()) {
+        if !self.t.widgets_dirty || self.t.sys_win.is_none() {
             return;
         }
         self.t.widgets_dirty = false;
@@ -2610,9 +2547,7 @@ impl App {
         let empty_rem = Reminders::default();
         let empty_board = pillbox_core::script::Board::default();
         let empty_notes = pillbox_core::notes::NoteStore::default();
-        let focus_widget = self.t.focus_widget;
-        let focus = self.t.focus;
-        let mut ui = crate::tabs::UiState {
+        let ui = crate::tabs::UiState {
             pointer: None,
             pressed: None,
             focus: None,
@@ -2627,6 +2562,7 @@ impl App {
                 snippets: &[],
                 two_columns: false,
                 enabled: false,
+                confirm_clear: false,
             },
             shelf: crate::tabs::ShelfUi {
                 files: &[],
@@ -2663,6 +2599,7 @@ impl App {
                 store: &empty_notes,
                 now_ms: 0,
                 message: None,
+                confirm_clear: false,
             },
             activity: crate::tabs::ActivityUi {
                 board: &empty_board,
@@ -2672,54 +2609,21 @@ impl App {
                 confirm_stop: None,
                 claude_running: false,
                 usage_note: "",
+                guide: false,
+                claude_hooked: false,
+                connecting: false,
+                connect_error: None,
             },
         };
-        for (kind, win) in &mut self.t.popped {
-            // Only the widget being typed into shows its text box as focused.
-            ui.focus = focus.filter(|_| focus_widget == Some(win.id()));
-            let cx = crate::tabs::Ctx {
-                k,
-                alpha: 1.0,
-                ink,
-                ui: &ui,
-            };
-            let (w, h) = (win.size.0 as f32, win.size.1 as f32);
-            let mut f = win.renderer.begin();
-            let body = crate::tabs::rounded((0.0, 0.0, w, h), 16.0 * k);
-            // Widget windows wear the theme still: they are not worth a frame of motion.
-            crate::scene::paint_body(&mut f, &body, theme, 0.0, k, None);
-            crate::scene::paint_rim(&mut f, &body, theme, k);
-            let mut hits = Vec::new();
-            widgets::paint_tile(&mut f, &cx, *kind, 0, (0.0, 0.0, w, h), &mut hits);
-            // Buttons work on the desktop too; text boxes still need Pillbox (they need
-            // the keyboard), and popping out again makes no sense.
-            hits.retain(|h| {
-                matches!(
-                    h.action,
-                    Action::Focus(Field::Note | Field::Todo | Field::Calc)
-                        | Action::Widget(
-                            WidgetAction::FocusTimer
-                                | WidgetAction::FocusReset
-                                | WidgetAction::TodoToggle(_)
-                                | WidgetAction::TodoDelete(_)
-                                | WidgetAction::PhotoNext
-                        )
-                )
-            });
-            if let Err(e) = f.finish() {
-                tracing::warn!("widget window draw failed: {e:#}");
-            }
-            win.set_buttons(hits.iter().map(|h| h.rect).collect());
-            self.t.popped_hits.insert(win.id(), hits);
-        }
         // The System window: one card per PC component; only its close button is a button.
         if let Some(win) = &mut self.t.sys_win {
-            ui.focus = None;
+            let no_tips = std::cell::RefCell::new(Vec::new());
             let cx = crate::tabs::Ctx {
                 k,
                 alpha: 1.0,
                 ink,
                 ui: &ui,
+                tips: &no_tips,
             };
             let (w, h) = (win.size.0 as f32, win.size.1 as f32);
             let mut f = win.renderer.begin();

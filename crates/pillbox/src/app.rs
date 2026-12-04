@@ -64,12 +64,16 @@ mod notes;
 mod phone;
 mod script;
 mod sysview;
+mod tips;
 mod tools;
+mod updates;
 
 use games::{Strip, TIMER_FULLSCREEN, TIMER_STRIP};
+use tips::TIMER_TIP;
 use tools::{
     TIMER_CLIP_RETRY, TIMER_FOCUS, TIMER_LINKS, TIMER_ONLINE, TIMER_PHOTO, TIMER_STATS, Tools,
 };
+use updates::TIMER_UPDATE;
 
 /// Results of work done on worker threads, collected on the UI thread.
 enum Job {
@@ -82,17 +86,30 @@ enum Job {
     AccountUsage(std::result::Result<pillbox_core::script::Usage, &'static str>),
     /// "Download…" from the shelf menu: where the copy went (None = dialog cancelled).
     Saved(std::result::Result<Option<PathBuf>, String>),
+    /// The daily update check: the newer version, if GitHub has one (None also when the check
+    /// failed; it is tried again the next day).
+    UpdateChecked(Option<String>),
+    /// "Connect Claude Code" on the Activity tab finished.
+    ClaudeConnected(std::result::Result<(), String>),
 }
 
 /// Springs: shape (4), song colour amount (1), three song colours (3 × RGB), the tab
-/// highlight's place (1) and the tab content's ease-in (1).
-const SPRINGS: usize = 16;
+/// highlight's place (1), the tab content's ease-in (1), the Home tab's entrance (1) and the
+/// button name's fade (1).
+const SPRINGS: usize = 18;
 /// Index of the first song colour channel.
 const TINT_SPRINGS: usize = 5;
 /// The active tab's highlight, as a (fractional) index into the tab list: it slides.
 const CHIP_SPRING: usize = 14;
 /// How far a newly shown tab's content has eased in, 0..1.
 const TAB_IN_SPRING: usize = 15;
+/// The Home icon and name in the tab row springing in as the card opens: starts below 0 (a
+/// short wait), ends at 1. Runs slower than the shape.
+const HOME_IN_SPRING: usize = 16;
+const HOME_IN_START: f32 = -0.45;
+const HOME_IN_SPEED: f32 = 0.45;
+/// The name of the icon button the pointer rests on: 0 hidden, 1 shown.
+const TIP_SPRING: usize = 17;
 /// Closing runs this much faster than opening (an exit is quicker than an entrance).
 const CLOSE_SPEED: f32 = 1.45;
 
@@ -270,6 +287,10 @@ pub struct App {
     notes: notes::Notes,
     /// The card's quit button was clicked once and waits for a second click.
     quit_armed: bool,
+    /// A newer Pillbox is on GitHub (its version): a dot on the card's Settings button.
+    update_available: Option<String>,
+    /// The daily update check's timer is running.
+    update_timer: bool,
     /// The tab the card last drew, to notice a switch (its content then eases in).
     shown_tab: Tab,
     /// Set by the second click: the main loop ends after this event.
@@ -413,6 +434,8 @@ impl App {
             script: script::Script::load(),
             notes: notes::Notes::default(),
             quit_armed: false,
+            update_available: None,
+            update_timer: false,
             shown_tab: Tab::Home,
             quit_now: false,
             started: now,
@@ -646,9 +669,13 @@ impl App {
     }
 
     /// The Music tab shows the lyrics beside the player (the wider card; on the top edge only,
-    /// a side edge has no room for two columns).
+    /// a side edge has no room for two columns). Only a song that has lyrics gets the column:
+    /// while they are looked up, and for songs without any, the card stays narrow.
     fn music_with_lyrics(&self) -> bool {
-        self.settings.music.enabled && self.settings.music.lyrics && self.track.is_some()
+        self.settings.music.enabled
+            && self.settings.music.lyrics
+            && self.track.is_some()
+            && matches!(self.lyrics.state, LyricsState::Found(_))
     }
 
     /// The interactive area for the current frame.
@@ -749,6 +776,9 @@ impl App {
             .unwrap_or(0) as f32;
         targets[CHIP_SPRING] = tab_at;
         targets[TAB_IN_SPRING] = 1.0;
+        targets[HOME_IN_SPRING] = if self.open { 1.0 } else { 0.0 };
+        // The button name's fade is driven by `show_tip` / `hide_tip`, not by the shape.
+        targets[TIP_SPRING] = self.springs[TIP_SPRING].target;
         let mut changed = false;
         let card_shown = self.open && self.openness() > 0.6;
         if self.tab != self.shown_tab {
@@ -797,9 +827,15 @@ impl App {
             return;
         }
         self.open = open;
-        // A half-done quit does not survive closing the card.
+        // A half-done quit, a "Delete all?" question and a button's name do not survive
+        // closing the card.
         self.quit_armed = false;
+        self.t.confirm_clear = None;
+        self.clear_tip();
         if open {
+            // The Home icon and name spring in again each time the card opens.
+            self.springs[HOME_IN_SPRING].value = HOME_IN_START;
+            self.springs[HOME_IN_SPRING].velocity = 0.0;
             // A tab something asked for wins over the tab the card usually opens on.
             self.summoned = self.summon_next.take();
             if self.summoned.is_none()
@@ -811,6 +847,7 @@ impl App {
             }
             self.leave_missing_tab();
             self.tab_shown();
+            self.fake_pointer();
         } else {
             self.scrub = None;
             self.t.pressed = None;
@@ -949,6 +986,10 @@ impl App {
             self.window.waker(),
         );
         self.sync_music();
+        if changed_song {
+            // The new song may or may not have lyrics: the Music tab's width follows.
+            self.retarget();
+        }
         // A song started or changed: Pillbox must be on top to show it.
         self.window.raise();
         self.dirty = true;
@@ -992,8 +1033,32 @@ impl App {
             self.script.confirm_stop = None;
             self.dirty = true;
         }
+        // A click that answers nothing takes the "Delete all?" question back.
+        if self.t.confirm_clear.is_some() && !matches!(action, Action::ClearYes | Action::ClearNo) {
+            self.t.confirm_clear = None;
+            self.dirty = true;
+        }
+        // A click hides the button's name until the pointer rests on a button again.
+        self.hide_tip();
         match action {
             Action::NoteOpen(id) => self.open_note_app(id),
+            Action::NoteDelete(id) => self.delete_note(id),
+            Action::NoteClear => {
+                self.t.confirm_clear = Some(Tab::Notifications);
+                self.dirty = true;
+            }
+            Action::ClearYes => {
+                match self.t.confirm_clear.take() {
+                    Some(Tab::Notifications) => self.delete_all_notes(),
+                    Some(Tab::Clipboard) => self.clear_clipboard(),
+                    _ => {}
+                }
+                self.dirty = true;
+            }
+            Action::ClearNo => {
+                self.t.confirm_clear = None;
+                self.dirty = true;
+            }
             Action::Quit => {
                 if self.quit_armed {
                     self.quit_now = true;
@@ -1007,6 +1072,7 @@ impl App {
             | Action::AgentStop(_)
             | Action::AgentNewChat(_)
             | Action::AgentOpen(_)
+            | Action::AgentConnect
             | Action::AgentExpand(_)
             | Action::ActivityDismiss(_) => self.act_activity(action),
             Action::Tab(tab) => self.show_tab(tab),
@@ -1500,6 +1566,8 @@ impl App {
                 Job::Ocr(result) => self.on_ocr(result),
                 Job::Online(online) => self.on_online(online),
                 Job::AccountUsage(result) => self.on_account_usage(result),
+                Job::UpdateChecked(version) => self.on_update_checked(version),
+                Job::ClaudeConnected(result) => self.on_claude_connected(result),
                 Job::Saved(Ok(Some(path))) => {
                     tracing::info!("shelf file saved to {}", path.display());
                     self.show_toast(Toast::icon("\u{E896}", "Saved"), TOAST_MS);
@@ -1604,6 +1672,7 @@ impl App {
         self.sync_script();
         self.sync_notes();
         self.sync_system_window();
+        self.sync_update_check();
     }
 
     fn reload_settings(&mut self) {
@@ -1821,6 +1890,8 @@ impl App {
                     self.dirty = true;
                 }
                 if self.lyrics.poll() {
+                    // Lyrics found or not: the Music tab widens for them or stays narrow.
+                    self.retarget();
                     self.dirty = true;
                 }
                 if let Some(state) = self.sensors.as_ref().and_then(SensorWatch::poll) {
@@ -1924,6 +1995,7 @@ impl App {
                 self.count_screen_time();
                 // Old clipboard copies go even when nobody opens the tab.
                 self.expire_clips();
+                self.expire_notes();
                 self.script_housekeeping();
                 self.flush_play();
                 self.refresh_widgets(false);
@@ -1969,6 +2041,8 @@ impl App {
             TIMER_ONLINE => self.fetch_online(true),
             TIMER_PHOTO => self.next_photo(),
             TIMER_LINKS => self.on_links_tick(),
+            TIMER_TIP => self.show_tip(),
+            TIMER_UPDATE => self.check_for_update(),
             TIMER_CPU => {
                 self.faces.sample_cpu();
                 self.dirty = true;
@@ -2098,9 +2172,17 @@ impl App {
         } else {
             self.params
         };
+        let home_params = params.with_speed(HOME_IN_SPEED);
         for _ in 0..steps {
-            for spring in &mut self.springs {
-                spring.step(params, STEP);
+            for (i, spring) in self.springs.iter_mut().enumerate() {
+                spring.step(
+                    if i == HOME_IN_SPRING {
+                        home_params
+                    } else {
+                        params
+                    },
+                    STEP,
+                );
             }
         }
         let settled = self.springs_settled();
@@ -2167,7 +2249,7 @@ impl App {
         let ui = UiState {
             pointer: self.t.pointer,
             pressed: self.t.pressed,
-            focus: self.t.focus.filter(|_| self.t.focus_widget.is_none()),
+            focus: self.t.focus,
             edits: &self.t.edits,
             scroll: self.t.scroll(self.tab),
             now_secs: std::time::SystemTime::now()
@@ -2181,6 +2263,7 @@ impl App {
                 snippets: &self.settings.clipboard.snippets,
                 two_columns: self.settings.clipboard.two_columns,
                 enabled: self.settings.clipboard.enabled,
+                confirm_clear: self.t.confirm_clear == Some(Tab::Clipboard),
             },
             shelf: ShelfUi {
                 files: &self.shelf,
@@ -2214,6 +2297,7 @@ impl App {
                     bluetooth: &self.t.bluetooth,
                     wifi_loaded: self.t.wifi_loaded,
                     bluetooth_loaded: self.t.bluetooth_loaded,
+                    location_off: self.t.wifi_blocked,
                     busy: self.t.link_busy.as_deref(),
                     note: self.t.link_note.as_deref(),
                 },
@@ -2229,6 +2313,7 @@ impl App {
                 store: &self.notes.store,
                 now_ms: script::now_ms(),
                 message: self.notes_message(),
+                confirm_clear: self.t.confirm_clear == Some(Tab::Notifications),
             },
             activity: crate::tabs::ActivityUi {
                 board: &self.script.board,
@@ -2244,6 +2329,10 @@ impl App {
                 } else {
                     "Usage limits show while Claude Code runs in a terminal"
                 },
+                guide: !self.script.seen,
+                claude_hooked: self.script.claude_hooked,
+                connecting: self.script.connecting,
+                connect_error: self.script.connect_error.as_deref(),
             },
         };
         let time = face::format_time(now, self.settings.behavior.clock_24h);
@@ -2355,6 +2444,13 @@ impl App {
             tabs: &tab_list,
             tab_chip: self.springs[CHIP_SPRING].value,
             tab_in: self.springs[TAB_IN_SPRING].value,
+            home_in: self.springs[HOME_IN_SPRING].value,
+            update_dot: self.update_available.is_some(),
+            tip: self
+                .t
+                .tip
+                .filter(|_| self.t.tip_shown)
+                .map(|t| (t, self.springs[TIP_SPRING].value)),
             ui: &ui,
         };
         let mut frame = self.renderer.begin();
@@ -2362,6 +2458,7 @@ impl App {
         let result = frame.finish();
         self.hits = painted.hits;
         self.t.scroll_max = painted.scroll_max;
+        self.t.tips = painted.tips;
         result
     }
 
@@ -2395,6 +2492,8 @@ impl App {
         self.sync_mirror();
         self.sync_phone();
         self.dirty = false;
+        // The buttons may have moved under a resting pointer (a row grew its buttons).
+        self.update_tip();
     }
 }
 

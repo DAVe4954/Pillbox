@@ -4,6 +4,7 @@
 //! pressed), and the running Pillbox notices the file and applies it.
 
 mod kit;
+mod online;
 mod pages;
 mod preview;
 
@@ -173,6 +174,8 @@ pub struct SettingsApp {
     city: CitySearch,
     confirm_reset: bool,
     show_timing: bool,
+    /// Updates and connecting Claude Code (worker threads).
+    online: online::Online,
     /// Windows 11 rounded corners and dark frame requested (retried until the window exists).
     framed: bool,
     /// Write to `settings.json` (false only in tests).
@@ -278,6 +281,7 @@ impl SettingsApp {
             city: CitySearch::default(),
             confirm_reset: false,
             show_timing: false,
+            online: online::Online::default(),
             framed: false,
             persist,
             saves: 0,
@@ -496,6 +500,8 @@ impl SettingsApp {
                 });
             });
         ui.add_space(12.0);
+        // A newer version is out: the notice sits right under the search box.
+        self.sidebar_update(ui);
 
         let searching = !self.query.trim().is_empty();
         for page in Page::ALL {
@@ -722,6 +728,7 @@ impl SettingsApp {
 
         self.check_disk();
         self.poll_city();
+        self.poll_online(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && self.draft != self.written {
             self.save();
         }
@@ -856,6 +863,8 @@ fn style(ctx: &egui::Context) {
         s.spacing.combo_height = 320.0;
         s.spacing.scroll = egui::style::ScrollStyle::thin();
         s.interaction.selectable_labels = false;
+        // Names of icon buttons show after the pointer rests half a second, as on the card.
+        s.interaction.tooltip_delay = 0.5;
     });
 }
 

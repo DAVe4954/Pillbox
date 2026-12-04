@@ -2,7 +2,8 @@
 //! notifications every few seconds and wakes the UI thread when they change; this applies them:
 //! the list for the Notifications tab, and a stack on the closed pill for the ones that just
 //! arrived. Per-app rules (hide, or list only) are applied here, so they take effect at once
-//! when the settings change.
+//! when the settings change. Deleting one on the tab also removes it from Windows' notification
+//! centre; old ones leave the tab after `notifications.keep_hours`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +51,33 @@ pub(super) struct Notes {
 impl App {
     /// Start or stop the reader to match the settings (called at start and on every reload).
     pub(super) fn sync_notes(&mut self) {
+        // Developer aid: `PILLBOX_FAKE_NOTES=1` lists three made-up notifications instead of
+        // reading Windows' (nothing real is read or removed).
+        if self.settings.notifications.enabled && std::env::var_os("PILLBOX_FAKE_NOTES").is_some() {
+            let now = now_ms();
+            let fake = |id: u32, app: &str, title: &str, body: &str, ago_min: i64| Note {
+                id,
+                app_id: format!("{app}!App"),
+                app: app.into(),
+                title: title.into(),
+                body: body.into(),
+                created_ms: now - ago_min * 60_000,
+            };
+            self.notes.raw = vec![
+                fake(1, "Mail", "Lunch on Friday?", "Are you free at noon?", 3),
+                fake(2, "Calendar", "Dentist", "Tomorrow at 9:30", 42),
+                fake(
+                    3,
+                    "Steam",
+                    "Download complete",
+                    "THE FINALS is ready to play",
+                    180,
+                ),
+            ];
+            self.notes.access = Access::Allowed;
+            self.apply_rules();
+            return;
+        }
         if self.settings.notifications.enabled {
             if self.notes.watch.is_none() {
                 self.notes.watch = Some(NoteWatch::start(self.window.waker()));
@@ -108,11 +136,56 @@ impl App {
             .filter(|n| logic::rule_mode(n, rules) != Some(NoteMode::Hide))
             .cloned()
             .collect();
-        let synced = self.notes.store.sync(shown, now_ms());
+        let now = now_ms();
+        let synced = self.notes.store.sync_keep(shown, now, self.note_keep_ms());
         if synced.changed {
             self.dirty = true;
         }
         synced
+    }
+
+    /// `notifications.keep_hours` in milliseconds; `None` = as long as Windows keeps them.
+    fn note_keep_ms(&self) -> Option<i64> {
+        let hours = self.settings.notifications.keep_hours;
+        (hours > 0).then(|| i64::from(hours) * 3_600_000)
+    }
+
+    /// Notifications older than `notifications.keep_hours` leave the tab (Windows keeps them).
+    /// Runs with each reading and once a minute.
+    pub(super) fn expire_notes(&mut self) {
+        if let Some(keep) = self.note_keep_ms()
+            && self.notes.store.expire(now_ms(), keep)
+        {
+            self.dirty = true;
+        }
+    }
+
+    /// The bin on a notification: off the tab, and out of Windows' notification centre.
+    pub(super) fn delete_note(&mut self, id: u32) {
+        if self.notes.store.delete(id) {
+            if let Some(w) = &self.notes.watch {
+                w.remove(vec![id]);
+            }
+            self.notes.pinned.retain(|p| *p != id);
+            self.retarget();
+            self.dirty = true;
+        }
+    }
+
+    /// "Delete all", after the user said yes.
+    pub(super) fn delete_all_notes(&mut self) {
+        let ids = self.notes.store.delete_all();
+        if ids.is_empty() {
+            return;
+        }
+        tracing::info!("deleting {} notifications", ids.len());
+        if let Some(w) = &self.notes.watch {
+            w.remove(ids);
+        }
+        self.notes.pinned.clear();
+        self.notes.flip = 0;
+        self.retarget();
+        self.dirty = true;
     }
 
     /// What the reader found (called when its worker woke the UI thread).

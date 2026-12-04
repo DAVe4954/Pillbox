@@ -192,6 +192,38 @@ fn run(cmds: &Receiver<Cmd>, out: &Sender<Update>, waker: &Waker) {
 
 // ---- Wi-Fi -----------------------------------------------------------------------------------
 
+/// Windows' location switches (Settings > Privacy & security > Location).
+const LOCATION_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+
+/// Whether desktop apps may use the location. Windows 11 counts the list of nearby Wi-Fi
+/// networks as location: an app that asks for it while this is off makes Windows pop up a
+/// "let this app use your location?" question, every time. So Pillbox only lists networks when
+/// this says yes (or once, on its first start; see `App::refresh_wifi_list`). A switch that is
+/// missing counts as on (older Windows 10 has no per-desktop-app switch).
+pub fn location_on() -> bool {
+    let says_no = |root: &windows_registry::Key, path: &str| {
+        root.open(path)
+            .and_then(|k| k.get_string("Value"))
+            .is_ok_and(|v| v.eq_ignore_ascii_case("Deny"))
+    };
+    let device = says_no(windows_registry::LOCAL_MACHINE, LOCATION_KEY);
+    let user = says_no(windows_registry::CURRENT_USER, LOCATION_KEY);
+    let desktop = says_no(
+        windows_registry::CURRENT_USER,
+        &format!(r"{LOCATION_KEY}\NonPackaged"),
+    );
+    // A "no" given to Pillbox itself is kept under its path, with `#` for `\`.
+    let this_app = std::env::current_exe().is_ok_and(|exe| {
+        let name = exe.display().to_string().replace('\\', "#");
+        says_no(
+            windows_registry::CURRENT_USER,
+            &format!(r"{LOCATION_KEY}\NonPackaged\{name}"),
+        )
+    });
+    !(device || user || desktop || this_app)
+}
+
 /// A Native Wifi client handle, closed on drop.
 struct Wlan(HANDLE);
 

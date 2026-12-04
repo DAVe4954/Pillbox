@@ -2,7 +2,7 @@
 ; Installs for the current user only (no administrator prompt) into %LOCALAPPDATA%\Programs\Pillbox.
 
 #define AppName "Pillbox"
-#define AppVersion "0.1.4"
+#define AppVersion "0.1.5"
 
 [Setup]
 ; A fixed id, so a newer installer upgrades an older install instead of installing twice.
@@ -52,11 +52,20 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\pillbox.exe"; Description: "Start Pillbox now"; Flags: nowait postinstall skipifsilent
+; An update started from Pillbox itself runs this installer with /SILENT /RELAUNCH=1: Pillbox
+; was closed for it, so it is started again afterwards.
+Filename: "{app}\pillbox.exe"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM pillbox.exe"; Flags: runhidden; RunOnceId: "StopPillbox"
 
 [Code]
+// Pillbox's own updater asks for Pillbox to be started again when the update is done.
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
 // A running Pillbox keeps its .exe locked: stop it before files are replaced.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

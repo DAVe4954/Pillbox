@@ -17,6 +17,41 @@ rules and opening the source app are all built (off by default).
 Words used for the M7 and M8 parts are in [GLOSSARY.md](../GLOSSARY.md): **flash**, **status**, **agent**,
 **session**, **notification**.
 
+## Added in 0.1.5
+
+- **Hover names:** a button that is only an icon (the tab icons, the gear and the X, the bins,
+  pins and player buttons) shows its name in a small dark label under it after the pointer rests
+  on it for 0.5 s (`app/tips.rs`; painters register a `scene::Tip` for each such button). A
+  click hides it until the pointer rests on another button. Settings uses egui's own tooltips
+  with the same delay.
+- **Home tab entrance:** each time the card opens, the Home icon in the tab row springs up
+  from a little below and its name wipes in after it (`HOME_IN_SPRING`, slower than the shape).
+- **Lyrics column only with lyrics:** the Music tab widens for the lyrics only once a song's
+  lyrics were found; while they are looked up, and for songs without any, the card stays narrow.
+- **Notifications tab:** a bin on a hovered notification deletes it, from Windows' notification
+  centre too (`UserNotificationListener.RemoveNotification` on the reader's thread); **Delete
+  all** asks first. `notifications.keep_hours` (1, 24 (default), 72, 168 or 0 = as long as
+  Windows keeps them) takes older ones off the tab; Windows keeps them. Clipboard **Delete all**
+  also asks first now (the question takes the search box's place).
+- **Activity tab:** always there while `script.enabled` is on. Until an agent has reported, it
+  shows a guide with a **Connect Claude Code** button that runs `pillboxctl hooks claude --apply`
+  (also in Settings > Agents).
+- **Wi-Fi list and Location:** Windows 11 asks the user about location each time an app lists
+  Wi-Fi networks while Location is off for desktop apps. Pillbox lists them only while Location is
+  on (read from the `CapabilityAccessManager\ConsentStore\location` keys), apart from one try on
+  the first start ever (no `settings.json` yet). Otherwise the list says why it is empty and links
+  to the Location page.
+- **Updates (`updates.check`, on):** Settings asks GitHub's API for the latest release when it
+  opens, Pillbox once a day (first a minute after start). A newer version puts a dot on the card's
+  gear and an **Update to …** button in the Settings sidebar. **Update now** downloads the
+  `Pillbox-Setup-*.exe` asset (only from `github.com/DAVe4954/Pillbox/releases/download/`),
+  checks it against the SHA-256 GitHub lists for it, and runs it with `/SILENT /RELAUNCH=1`; the
+  installer closes Pillbox, replaces it and starts it again.
+- **Removed:** popping a Home widget out onto the desktop (`data\widgets.json` is deleted at
+  start).
+- **New defaults** (fresh installs only): Burst visualizer, Wave progress bar, the Mono fade
+  theme, and a teal-black-red "Your fade".
+
 ## Build and run
 
 Needs Rust stable (MSVC toolchain) and the Visual Studio 2022 C++ Build Tools with a Windows 11 SDK.
@@ -309,11 +344,8 @@ Logs are rewritten on each start: `%LOCALAPPDATA%\Pillbox\pillbox.log` (Pillbox)
   world clock (IANA zone names), weather, air quality, sun and moon (computed locally), next
   reminders, to-do, quick note, calculator, focus timer, countdown, day and year progress, PC
   stats (CPU, RAM, network speed in Mbps or MB/s), battery, screen time today, ping, website
-  check, currency rates, photos (random picture from a folder). A widget's corner button pops it
-  out onto the desktop as its own small window: its buttons work there too (focus timer start,
-  pause and reset, to-do ticks and delete, next photo), and so do its text boxes (to-do,
-  calculator, quick note: click, type, Enter, Esc hands the keyboard back); pressing anywhere
-  else drags it; right-click closes it; its place is remembered.
+  check, currency rates, photos (random picture from a folder). (Popping a widget out onto the
+  desktop was removed in 0.1.5.)
 - **Weather look:** Minimal (icon and temperature) or Detailed (a wide tile: temperature, then
   the condition, today's high and low, feels-like, wind and humidity).
 - **Screenshot** (Ctrl+Alt+S) of the monitor under the pointer, with Pillbox left out: copied
@@ -356,8 +388,7 @@ Logs are rewritten on each start: `%LOCALAPPDATA%\Pillbox\pillbox.log` (Pillbox)
     against the longest game (the game being played now is in the accent colour and counts the
     seconds not yet written to the log). A day with more than 6 games shows 5 and "+N more"; a
     day without play says "No games played". The card is as tall as the chosen day needs, and
-    the Home tab scrolls as usual. The chevron at the top right folds it again. A popped-out
-    Play time widget on the desktop stays compact.
+    the Home tab scrolls as usual. The chevron at the top right folds it again.
 - **System tab (after M7, always there, after Controls):** one card for each of CPU, GPU, RAM, the
   busiest disk, the connection in use and, only on a PC that has a battery, the battery, in two
   rows (3 + 3, or 3 + 2 without a battery). **The open card sizes itself to the cards:** as wide
@@ -382,7 +413,7 @@ Logs are rewritten on each start: `%LOCALAPPDATA%\Pillbox\pillbox.log` (Pillbox)
   normal open card, not of the card that is open, so the wider System card does not move them.
   On another tab only that icon is highlighted; no tab name is shown except Home's.
 - **System window (`widgets.system_window`, off by default):** the same cards in a desktop window
-  like a popped-out widget, for people who want them always on screen. **Resize:** drag its right
+  of its own, for people who want them always on screen. **Resize:** drag its right
   edge: the cards share the width (at least 100 px each, at most the screen; the height is
   fixed). **Move:** drag anywhere else. **Close:** its small X or a right-click; open it from the
   tray menu ("System window", checked while open) or Settings > Widgets. Position and width are
@@ -773,7 +804,7 @@ round), `behavior.fps` (shape changes always animate at 60 fps, `MOTION_FPS`) an
 
 Data files (not settings) live in `%APPDATA%\Pillbox\data\`: `clipboard\` (DPAPI-encrypted
 history and pictures), `shelf.json`, `reminders.json`, `todos.json`, `note.txt`,
-`screentime.json`, `widgets.json` (popped-out widget positions), `playtime.json`. A damaged JSON file is kept as
+`screentime.json`, `playtime.json`. A damaged JSON file is kept as
 `<name>.bad` and the app starts empty.
 
 (The real file is plain JSON; comments are only for this README.)
@@ -978,7 +1009,7 @@ Frame dumps exist because glass surfaces are invisible to screenshots.
 | `crates/pillbox-core` | Platform-free logic with unit tests: spring, fixed timestep, geometry and hit-testing, placement, settings parsing, themes, face text, weather parsing, the glass displacement map, the LRC lyrics parser, LRCLIB requests, the audio spectrum (FFT), cover-art colours |
 | `crates/Pillbox/src/platform` | Every `unsafe` block: window, Direct2D/DirectComposition renderer and screen capture, tray, monitors, timers, foreground-app hook, media sessions (`media.rs`), audio loopback (`audio.rs`) |
 | `crates/Pillbox/src/app.rs` | State machine and main loop (safe Rust) |
-| `crates/Pillbox/src/app/tools.rs` | M4 tools on top of it: clipboard, shelf, reminders, controls, text boxes, widgets, pop-out windows |
+| `crates/Pillbox/src/app/tools.rs` | M4 tools on top of it: clipboard, shelf, reminders, controls, text boxes, widgets, the System window |
 | `crates/Pillbox/src/tabs.rs`, `widgets.rs` | Drawing of the list tabs and widget tiles |
 | `crates/pillbox-core` (M4 additions) | Hotkey parsing, calendar maths, reminder parser and repeats, clipboard history model, text-box editing, calculator, sun/moon, PNG helpers |
 | `crates/Pillbox/src/lyrics.rs` | Lyrics lookup and cache |
@@ -1038,7 +1069,7 @@ Frame dumps exist because glass surfaces are invisible to screenshots.
 - Size: `layout.size` multiplies the monitor's DPI scale into Pillbox's drawing scale
   (`shape::draw_scale`, `Monitor::scale`), so every shape, text and hit area grows together;
   `Monitor::dpi` keeps the plain DPI scale for the windows that do not grow with Pillbox
-  (System window, popped-out widgets).
+  (the System window).
 - Per-app rules: `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`, so Windows tells us when the front
   app changes.
 - Now playing: WinRT `GlobalSystemMediaTransportControlsSessionManager` on its own thread;
@@ -1201,9 +1232,6 @@ Frame dumps exist because glass surfaces are invisible to screenshots.
   works in bash (`$VAR`, `~/`) may print nothing there; then pillboxctl prints its own
   "Claude 5h 42%" line instead. If Claude Code ever stops sending `rate_limits` to the status
   line, the limits stop updating and the card says "as of …".
-- **Popped-out widgets** each have their own GPU surface (a few MB each). Typing into one takes
-  the keyboard like Pillbox does; the app to return it to is remembered once for all of the
-  Pillbox's windows, so moving between widget and Pillbox boxes still hands it back correctly.
 - **Real DPI changes and multiple monitors** are handled in code but were only exercised with
   `PILLBOX_SCALE`. A second monitor is now attached; Pillbox stays on the one in settings.
 - **Which fullscreen app is a game is a guess.** Windows has no "this is a game" signal for
