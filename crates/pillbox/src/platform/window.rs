@@ -54,6 +54,8 @@ use windows::{
 use super::system::{DirWatcher, FrameTimer};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Sent to top-level windows when the Windows clock or time zone was changed.
+const WM_TIMECHANGE: u32 = 0x001E;
 /// Posted by the capture thread when a new backdrop frame is waiting.
 pub(super) const WM_APP_BACKDROP: u32 = WM_APP + 1;
 /// Posted by worker threads that have a result ready.
@@ -106,8 +108,10 @@ pub enum Event {
     Timer(usize),
     /// DPI, resolution, monitor layout or work area changed.
     DisplayChanged,
-    /// Battery level or power source changed.
+    /// Battery level or power source changed, or the PC went to sleep or woke up.
     PowerChanged,
+    /// The Windows clock was set (by hand or by internet time sync) or the time zone changed.
+    TimeChanged,
     /// Drives were plugged in or removed: Windows' bit mask of their letters.
     Drives {
         mask: u32,
@@ -439,6 +443,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_POWERBROADCAST => {
             push_event(Event::PowerChanged);
             LRESULT(1)
+        }
+        WM_TIMECHANGE => {
+            push_event(Event::TimeChanged);
+            LRESULT(0)
         }
         WM_DEVICECHANGE => {
             if let Some(event) = drive_event(wp.0 as u32, lp) {

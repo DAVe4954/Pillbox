@@ -38,6 +38,8 @@ pub enum Field {
     Note,
     Todo,
     Calc,
+    /// The name of a Bluetooth device, being changed on the Controls tab.
+    BtName,
 }
 
 /// A line in the shelf file menu (right-click on a shelf file).
@@ -148,6 +150,8 @@ pub enum Action {
     /// Connect or disconnect the Bluetooth device with this address.
     BtConnect(u64),
     BtDisconnect(u64),
+    /// The pencil on a Bluetooth device: type a name for it (shown in Pillbox only).
+    BtRename(u64),
     /// Open Windows' own page for the list (new networks, pairing).
     LinkSettings(LinkPanel),
     /// Turn the camera mirror on or off.
@@ -328,6 +332,8 @@ pub struct Scene<'a> {
     pub tab_chip: f32,
     /// How far the current tab's content has eased in after a tab switch, 0..1.
     pub tab_in: f32,
+    /// Which way the last tab switch went: 1 right, -1 left (the content glides in from there).
+    pub tab_dir: f32,
     /// The Home tab's icon and name in the tab row, 0..1: they spring in each time the card
     /// opens.
     pub home_in: f32,
@@ -579,15 +585,18 @@ pub fn paint(f: &mut Frame<'_>, s: &Scene<'_>) -> Painted {
         pill.bottom.min(s.win.1),
     );
 
-    let closed_alpha = (1.0 - s.openness * 2.5).clamp(0.0, 1.0);
+    // The resting face and the card's content cross-fade with eased (not linear) ramps, so
+    // neither starts or stops abruptly while the shape is still moving.
+    let closed_alpha = ease((1.0 - s.openness * 2.5).clamp(0.0, 1.0));
     if closed_alpha > 0.0 {
         paint_resting(f, s, visible, closed_alpha);
     }
-    let open_alpha = ((s.openness - 0.4) / 0.6).clamp(0.0, 1.0);
+    let open_linear = ((s.openness - 0.4) / 0.6).clamp(0.0, 1.0);
+    let open_alpha = ease(open_linear);
     if open_alpha > 0.0 {
         let mut out = paint_open(f, s, visible, open_alpha);
         // Only a (nearly) fully open card is clickable.
-        if open_alpha <= 0.85 {
+        if open_linear <= 0.85 {
             out.hits.clear();
         }
         return out;
@@ -1207,6 +1216,13 @@ fn visualizer(
 
 // ---- open card --------------------------------------------------------------------------------
 
+/// Smoothstep: 0..1 in, 0..1 out, starting and ending gently. For cross-fades that follow a
+/// spring's progress, so a fade never begins or ends with a visible step.
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) -> Painted {
     let k = s.scale;
     let pad = 18.0 * k;
@@ -1249,6 +1265,13 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
             wash: s.theme.wash,
         }
     };
+    // Everything on the card (not its background) settles the last few pixels downwards as
+    // it appears, with the card growing under it; closing plays it backwards.
+    let drop = (1.0 - alpha) * -5.0 * k;
+    // While the card still grows, the tab row (placed for the open card) must not stick out
+    // past its edges.
+    f.push_pill_clip(&s.pill);
+    f.set_offset(0.0, drop);
 
     // Tab row: an icon per tab, always on the same pixels: the ones they have on the Home tab,
     // where Home's slot is as wide as its highlight with the name. On another tab only that
@@ -1496,6 +1519,15 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
         ui: s.ui,
         tips: &tip_list,
     };
+    // ...and glides the last few pixels in from the side the highlight moved towards. Clicks
+    // keep their resting places: the glide is over long before a second click lands.
+    let glide = (1.0 - ease(s.tab_in.clamp(0.0, 1.0))) * s.tab_dir * 14.0 * k;
+    let gliding = glide.abs() > 0.05;
+    if gliding {
+        f.set_offset(glide, drop);
+        // Keep the moving content off the card's rounded edges.
+        f.push_clip(l + pad / 2.0 - glide, t, r - pad / 2.0 - glide, b);
+    }
     match s.tab {
         Tab::Home if s.ui.widgets.shown.is_empty() => paint_home(f, s, card, content, alpha, ink),
         Tab::Home => scroll_max = tabs::home(f, &cx, content, &mut hits),
@@ -1509,6 +1541,10 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
         Tab::System => widgets::paint_system_cards(f, &cx, content, 2),
     }
     paint_pressed(f, &cx, &hits, tab_row_hits);
+    if gliding {
+        f.pop_clip();
+        f.set_offset(0.0, drop);
+    }
     let mut tips = tip_list.into_inner();
     // The player's buttons are drawn as bare icons.
     let playing = s.music.as_ref().is_some_and(|m| m.playing);
@@ -1525,6 +1561,8 @@ fn paint_open(f: &mut Frame<'_>, s: &Scene<'_>, (l, t, r, b): Rect, alpha: f32) 
     if let Some((tip, shown)) = s.tip {
         paint_tip(f, s, tip, (l, t, r, b), open_alpha * shown.clamp(0.0, 1.0));
     }
+    f.set_offset(0.0, 0.0);
+    f.pop_fade_clip();
     Painted {
         hits,
         scroll_max,

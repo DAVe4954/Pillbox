@@ -88,7 +88,8 @@ impl App {
     /// Developer aids for checking hover looks without moving the real mouse:
     /// `PILLBOX_FAKE_POINTER=x,y` puts a pretend pointer at those window pixels when the card
     /// opens (rows light up, a resting pointer gets its button's name), and
-    /// `PILLBOX_FAKE_CLEAR=clipboard|notifications` opens the "Delete all?" question.
+    /// `PILLBOX_FAKE_CLEAR=clipboard|notifications` opens the "Delete all?" question, and
+    /// `PILLBOX_FAKE_BT=list|rename` opens the Bluetooth list (see `fake_bt_list`).
     pub(super) fn fake_pointer(&mut self) {
         if let Ok(v) = std::env::var("PILLBOX_FAKE_POINTER")
             && let Some((x, y)) = v.split_once(',')
@@ -97,6 +98,7 @@ impl App {
             self.t.pointer = Some((x, y));
             self.dirty = true;
         }
+        self.fake_bt_list();
         self.t.confirm_clear = match std::env::var("PILLBOX_FAKE_CLEAR").as_deref() {
             Ok("clipboard") => Some(crate::scene::Tab::Clipboard),
             Ok("notifications") => Some(crate::scene::Tab::Notifications),

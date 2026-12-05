@@ -111,7 +111,22 @@ const HOME_IN_SPEED: f32 = 0.45;
 /// The name of the icon button the pointer rests on: 0 hidden, 1 shown.
 const TIP_SPRING: usize = 17;
 /// Closing runs this much faster than opening (an exit is quicker than an entrance).
-const CLOSE_SPEED: f32 = 1.45;
+const CLOSE_SPEED: f32 = 1.35;
+
+/// How each spring moves, from the card's shape motion `shape`. Only the shape may overshoot
+/// (a little): it is a physical thing landing. Fades, colours and content glide in without
+/// overshoot, at their own pace: colours slower (a song change blends, never flashes), the
+/// button name quicker (it answers the pointer).
+fn spring_motion(i: usize, shape: SpringParams) -> SpringParams {
+    match i {
+        0..=2 | CHIP_SPRING => shape,
+        HOME_IN_SPRING => shape.with_speed(HOME_IN_SPEED),
+        TIP_SPRING => shape.with_speed(1.5).without_overshoot(),
+        TAB_IN_SPRING => shape.with_speed(1.1).without_overshoot(),
+        4..CHIP_SPRING => shape.with_speed(0.7).without_overshoot(),
+        _ => shape.without_overshoot(),
+    }
+}
 
 const TIMER_OPEN: usize = 1;
 const TIMER_CLOSE: usize = 2;
@@ -293,6 +308,9 @@ pub struct App {
     update_timer: bool,
     /// The tab the card last drew, to notice a switch (its content then eases in).
     shown_tab: Tab,
+    /// Which way the last tab switch went in the tab row: 1 right, -1 left. The new content
+    /// glides in from that side.
+    tab_dir: f32,
     /// Set by the second click: the main loop ends after this event.
     quit_now: bool,
     // Timing.
@@ -437,6 +455,7 @@ impl App {
             update_available: None,
             update_timer: false,
             shown_tab: Tab::Home,
+            tab_dir: 0.0,
             quit_now: false,
             started: now,
             last_frame: now,
@@ -784,8 +803,9 @@ impl App {
         if self.tab != self.shown_tab {
             self.shown_tab = self.tab;
             if card_shown {
-                // The new tab's content eases in while the highlight slides over.
-                self.springs[TAB_IN_SPRING].value = 0.15;
+                // The new tab's content eases in from the side the highlight slides towards.
+                self.tab_dir = (tab_at - self.springs[CHIP_SPRING].target).signum();
+                self.springs[TAB_IN_SPRING].value = 0.0;
                 self.springs[TAB_IN_SPRING].velocity = 0.0;
                 changed = true;
             }
@@ -1614,12 +1634,20 @@ impl App {
         }
     }
 
+    /// The Windows clock jumped (set by hand, internet time sync, time zone, wake from sleep):
+    /// show the new time now and re-align the minute tick to it.
+    fn on_clock_changed(&mut self) {
+        self.window
+            .set_timer(TIMER_MINUTE, system::ms_until_next_minute());
+        self.clock_second = system::local_time().second;
+        self.refresh_widgets(false);
+        self.dirty = true;
+    }
+
     /// Start only the timers the current face needs.
     fn sync_timers(&mut self) {
-        self.window.set_timer(
-            TIMER_MINUTE,
-            face::ms_until_next_minute(system::local_time()),
-        );
+        self.window
+            .set_timer(TIMER_MINUTE, system::ms_until_next_minute());
         let face = self.settings.appearance.resting_face;
         if face == RestingFace::Time && self.settings.appearance.clock.seconds {
             // Twice a second, so a second is never shown late; redraws only when it changed.
@@ -1869,7 +1897,10 @@ impl App {
                     self.dirty = true;
                 }
                 self.check_power();
+                // Timers do not tick during sleep: after waking, catch the clock up at once.
+                self.on_clock_changed();
             }
+            Event::TimeChanged => self.on_clock_changed(),
             Event::Drives { mask, connected } => self.on_drives(mask, connected),
             Event::ForegroundChanged => {
                 // Windows can stack the newly active window above Pillbox (see
@@ -1984,11 +2015,10 @@ impl App {
                 }
             }
             TIMER_MINUTE => {
-                // Re-align to the next minute boundary each time, so the clock never drifts.
-                self.window.set_timer(
-                    TIMER_MINUTE,
-                    face::ms_until_next_minute(system::local_time()),
-                );
+                // Re-align to the next minute of the Windows clock each time, so the clock
+                // never drifts from it.
+                self.window
+                    .set_timer(TIMER_MINUTE, system::ms_until_next_minute());
                 // Windows does not report every percent.
                 self.check_power();
                 self.check_reminders();
@@ -2118,7 +2148,11 @@ impl App {
     }
 
     fn springs_settled(&self) -> bool {
-        self.springs.iter().all(Spring::is_settled)
+        self.springs.iter().enumerate().all(|(i, s)| {
+            // Sizes are in pixels; everything else runs 0..1 (or a tab index) and needs a
+            // finer limit, or the end of a fade snaps.
+            s.is_settled_within(if i < 3 { 0.05 } else { 0.002 })
+        })
     }
 
     /// Is anything moving besides the springs? Sparkles and petals on the open home card;
@@ -2172,17 +2206,10 @@ impl App {
         } else {
             self.params
         };
-        let home_params = params.with_speed(HOME_IN_SPEED);
+        let motion: [SpringParams; SPRINGS] = std::array::from_fn(|i| spring_motion(i, params));
         for _ in 0..steps {
-            for (i, spring) in self.springs.iter_mut().enumerate() {
-                spring.step(
-                    if i == HOME_IN_SPRING {
-                        home_params
-                    } else {
-                        params
-                    },
-                    STEP,
-                );
+            for (spring, p) in self.springs.iter_mut().zip(motion) {
+                spring.step(p, STEP);
             }
         }
         let settled = self.springs_settled();
@@ -2300,6 +2327,8 @@ impl App {
                     location_off: self.t.wifi_blocked,
                     busy: self.t.link_busy.as_deref(),
                     note: self.t.link_note.as_deref(),
+                    bt_names: &self.t.bt_names,
+                    bt_renaming: self.t.bt_renaming,
                 },
             },
             widgets: WidgetsUi {
@@ -2444,6 +2473,7 @@ impl App {
             tabs: &tab_list,
             tab_chip: self.springs[CHIP_SPRING].value,
             tab_in: self.springs[TAB_IN_SPRING].value,
+            tab_dir: self.tab_dir,
             home_in: self.springs[HOME_IN_SPRING].value,
             update_dot: self.update_available.is_some(),
             tip: self

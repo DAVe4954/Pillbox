@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use pillbox_core::{
     calendar::Minutes,
     cliphistory::{self, ClipFilter, ClipHistory, ClipKind},
-    links::{BtDevice, WifiNet},
+    links::{BtDevice, BtNames, WifiNet},
     phone::Qr,
     reminders::{self, Reminders},
     script::Board,
@@ -93,6 +93,7 @@ pub struct Edits {
     pub note: TextEdit,
     pub todo: TextEdit,
     pub calc: TextEdit,
+    pub bt_name: TextEdit,
 }
 
 impl Edits {
@@ -103,6 +104,7 @@ impl Edits {
             Field::Note => &self.note,
             Field::Todo => &self.todo,
             Field::Calc => &self.calc,
+            Field::BtName => &self.bt_name,
         }
     }
 
@@ -113,6 +115,7 @@ impl Edits {
             Field::Note => &mut self.note,
             Field::Todo => &mut self.todo,
             Field::Calc => &mut self.calc,
+            Field::BtName => &mut self.bt_name,
         }
     }
 }
@@ -201,6 +204,9 @@ pub struct LinksUi<'a> {
     pub busy: Option<&'a str>,
     /// What went wrong with the last switch.
     pub note: Option<&'a str>,
+    /// Names given to devices in Pillbox, and the device whose name is being typed.
+    pub bt_names: &'a BtNames,
+    pub bt_renaming: Option<u64>,
 }
 
 impl LinksUi<'static> {
@@ -215,6 +221,8 @@ impl LinksUi<'static> {
         location_off: false,
         busy: None,
         note: None,
+        bt_names: &BtNames::EMPTY,
+        bt_renaming: None,
     };
 }
 
@@ -478,6 +486,7 @@ fn tip_for(action: Action, glyph: &str) -> Option<&'static str> {
         Action::ClipPin(_) => "Pin",
         Action::ClipOcr(_) => "Copy the text in the picture",
         Action::ReminderAdd => "Add reminder",
+        Action::BtRename(_) => "Rename",
         Action::ReminderDone(_) => "Done",
         Action::ActivityDismiss(_) => "Remove",
         Action::AgentStop(_) => "Stop",

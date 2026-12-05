@@ -14,7 +14,7 @@ use pillbox_core::{
     cliphistory::{self, ClipFilter, ClipHistory, ClipItem, ClipKind, Recorded},
     face,
     image::Bgra,
-    links::BtDevice,
+    links::{BT_NAME_MAX, BtDevice, BtNames},
     playtime,
     reminders::{self, Reminders},
     settings::WidgetKind,
@@ -55,6 +55,8 @@ pub(super) const TIMER_PHOTO: usize = 24;
 /// While a Wi-Fi or Bluetooth list is open: look again at the networks or devices.
 pub(super) const TIMER_LINKS: usize = 25;
 const LINKS_REFRESH_MS: u32 = 4000;
+/// The names given to Bluetooth devices in Pillbox.
+const BT_NAMES_FILE: &str = "bt_names.json";
 
 /// Unpinned pictures kept in clipboard history (they are the large items).
 const MAX_PICTURES: usize = 30;
@@ -180,6 +182,10 @@ pub(super) struct Tools {
     /// The network or device being switched, and what went wrong with the last switch.
     pub(super) link_busy: Option<String>,
     pub(super) link_note: Option<String>,
+    /// Names given to Bluetooth devices in Pillbox (`bt_names.json`), and the device whose
+    /// name is being typed now.
+    pub(super) bt_names: BtNames,
+    pub(super) bt_renaming: Option<u64>,
     // Widgets.
     pub(super) wdata: WidgetData,
     /// The Play time card on the Home tab is expanded, and shows this day (0 = today).
@@ -345,6 +351,10 @@ impl Tools {
             link_panel: None,
             link_busy: None,
             link_note: None,
+            bt_names: store::load_bytes(BT_NAMES_FILE)
+                .map(|b| BtNames::parse(&String::from_utf8_lossy(&b)))
+                .unwrap_or_default(),
+            bt_renaming: None,
             wdata: WidgetData::default(),
             play_open: false,
             play_day: 0,
@@ -811,6 +821,107 @@ impl App {
         self.dirty = true;
     }
 
+    /// The pencil on a Bluetooth device: its name turns into a text box holding the name
+    /// shown now, caret at the end.
+    fn start_bt_rename(&mut self, address: u64) {
+        let Some(device) = self.t.bluetooth.iter().find(|d| d.address == address) else {
+            return;
+        };
+        let shown: String = self
+            .t
+            .bt_names
+            .shown(device)
+            .chars()
+            .take(BT_NAME_MAX)
+            .collect();
+        // A box that is open for another device keeps what was typed there.
+        self.unfocus(false);
+        self.t.edits.bt_name = TextEdit::new(&shown);
+        self.t.bt_renaming = Some(address);
+        self.focus_field(Field::BtName);
+    }
+
+    /// Developer aid: `PILLBOX_FAKE_BT=list` opens the Bluetooth list when the card opens on
+    /// the Controls tab; `rename` also shows the first device's name box (without taking the
+    /// keyboard, so nothing else loses its focus); `fake` and `fake-rename` do the same with two
+    /// pretend devices, for a PC whose Bluetooth is off.
+    pub(super) fn fake_bt_list(&mut self) {
+        let Ok(mode) = std::env::var("PILLBOX_FAKE_BT") else {
+            return;
+        };
+        if matches!(mode.as_str(), "list" | "rename" | "fake" | "fake-rename")
+            && self.tab == Tab::Controls
+            && self.t.link_panel != Some(LinkPanel::Bluetooth)
+        {
+            self.toggle_link_panel(LinkPanel::Bluetooth);
+        }
+        if mode.starts_with("fake") {
+            self.fake_bt_rename();
+        }
+    }
+
+    fn fake_bt_rename(&mut self) {
+        let mode = std::env::var("PILLBOX_FAKE_BT").unwrap_or_default();
+        if mode.starts_with("fake") {
+            // Two pretend devices with Bluetooth on, for a PC whose radio is off; the second
+            // has a name given in Pillbox. Nothing is saved and no radio is touched.
+            self.t.ctl.bluetooth = Some(true);
+            self.t.bluetooth = vec![
+                BtDevice {
+                    name: "WH-1000XM4".into(),
+                    address: 0xA0B1_C2D3_E4F5,
+                    connected: true,
+                    kind: pillbox_core::links::BtKind::Audio,
+                    classic: true,
+                },
+                BtDevice {
+                    name: "MX Master 3".into(),
+                    address: 0x0011_2233_4455,
+                    connected: false,
+                    kind: pillbox_core::links::BtKind::Input,
+                    classic: false,
+                },
+            ];
+            if let Some(second) = self.t.bluetooth.get(1).cloned() {
+                self.t.bt_names.set(&second, "Dad's mouse");
+            }
+            self.t.bluetooth_loaded = true;
+            if mode != "fake-rename" {
+                return;
+            }
+        } else if mode != "rename" {
+            return;
+        }
+        if self.t.bt_renaming.is_some() {
+            return;
+        }
+        if let Some(device) = self.t.bluetooth.first() {
+            let shown = self.t.bt_names.shown(device).to_string();
+            self.t.edits.bt_name = TextEdit::new(&shown);
+            self.t.bt_renaming = Some(device.address);
+            self.t.focus = Some(Field::BtName);
+        }
+    }
+
+    /// Done typing a device's name: keep it (`save`) or leave the old one.
+    fn finish_bt_rename(&mut self, save: bool) {
+        let Some(address) = self.t.bt_renaming.take() else {
+            return;
+        };
+        let typed = std::mem::take(&mut self.t.edits.bt_name).text;
+        if !save {
+            return;
+        }
+        let Some(device) = self.t.bluetooth.iter().find(|d| d.address == address) else {
+            return;
+        };
+        if self.t.bt_names.set(device, &typed)
+            && let Err(e) = store::save_bytes(BT_NAMES_FILE, self.t.bt_names.to_json().as_bytes())
+        {
+            tracing::warn!("could not save the Bluetooth names: {e:#}");
+        }
+    }
+
     /// Leave the text box. `give_back` returns the keyboard to the app that had it.
     pub(super) fn unfocus(&mut self, give_back: bool) {
         let Some(field) = self.t.focus.take() else {
@@ -818,6 +929,10 @@ impl App {
         };
         if field == Field::Note {
             self.save_note();
+        }
+        if field == Field::BtName {
+            // Clicking elsewhere keeps the name typed so far, like Enter.
+            self.finish_bt_rename(true);
         }
         if give_back {
             self.window.give_back_keyboard(&mut self.t.keyboard_return);
@@ -881,6 +996,10 @@ impl App {
                     self.t.edits.clip_search.clear();
                     self.after_edit(field);
                 } else {
+                    if field == Field::BtName {
+                        // Escape leaves the name as it was.
+                        self.finish_bt_rename(false);
+                    }
                     self.unfocus(true);
                 }
             }
@@ -940,7 +1059,7 @@ impl App {
                     self.refresh_widgets(false);
                 }
             }
-            Field::Note => self.unfocus(true),
+            Field::Note | Field::BtName => self.unfocus(true),
             Field::Calc => {
                 if let Some(res) = self.t.wdata.calc_result.clone() {
                     self.copy_text(&res, "Result copied");
@@ -1097,6 +1216,7 @@ impl App {
                     self.t.link_note = None;
                 }
             }
+            Action::BtRename(address) => self.start_bt_rename(address),
             Action::LinkSettings(panel) => {
                 let page = match panel {
                     LinkPanel::Wifi if self.t.wifi_blocked => "ms-settings:privacy-location",
@@ -1352,6 +1472,7 @@ impl App {
                 links::Update::Bluetooth(list) => {
                     self.t.bluetooth = list;
                     self.t.bluetooth_loaded = true;
+                    self.fake_bt_rename();
                 }
                 links::Update::Done(note) => {
                     self.t.link_busy = None;
@@ -2148,6 +2269,8 @@ impl App {
         let mut d = std::mem::take(&mut self.t.wdata);
         d.time = face::format_time(now, s.behavior.clock_24h);
         d.date = face::format_date(now);
+        d.numeric_date = face::numeric_date(now);
+        d.weekday = face::weekday_name(now);
         d.day_hours = f32::from(now.hour) + f32::from(now.minute) / 60.0;
         d.clock_color =
             theme::parse_hex(&w.clock_color).filter(|c| *c != theme::Rgba::rgb(0xFFFFFF));

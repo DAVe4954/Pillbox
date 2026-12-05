@@ -2324,12 +2324,12 @@ fn paint_surface(p: &egui::Painter, r: Rect, surface: Surface, accent: theme::Rg
     p.rect_filled(
         Rect::from_min_max(r.min, Pos2::new(r.max.x, mid)),
         top,
-        Color32::from_rgb(0x3A, 0x4B, 0x7A),
+        to_color32(theme::Rgba::rgb(super::preview::WALL_TOP)),
     );
     p.rect_filled(
         Rect::from_min_max(Pos2::new(r.min.x, mid), r.max),
         bottom,
-        Color32::from_rgb(0x6B, 0x4A, 0x7E),
+        to_color32(theme::Rgba::rgb(super::preview::WALL_BOTTOM)),
     );
     let t = Theme::for_surface(surface, accent);
     let pill = Rect::from_center_size(r.center(), vec2((r.width() * 0.62).min(120.0), 30.0));
@@ -2347,7 +2347,7 @@ fn paint_surface(p: &egui::Painter, r: Rect, surface: Surface, accent: theme::Rg
             p.rect_filled(
                 pill,
                 15.0,
-                Color32::from_rgba_unmultiplied(0xB0, 0xB8, 0xD8, 70),
+                Color32::from_rgba_unmultiplied(0xC8, 0xC4, 0xBC, 70),
             );
             p.rect_filled(pill, 15.0, to_color32(tint));
             p.rect_stroke(

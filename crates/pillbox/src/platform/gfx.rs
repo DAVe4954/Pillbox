@@ -1200,6 +1200,42 @@ impl Frame<'_> {
         drop(std::mem::ManuallyDrop::into_inner(params.opacityBrush));
     }
 
+    /// Clip everything drawn until `pop_fade_clip` to the pill's rounded shape (its corners
+    /// included). Falls back to its bounding rectangle if the shape cannot be made.
+    pub fn push_pill_clip(&mut self, pill: &Pill) {
+        // SAFETY: the context is a live COM object; GetFactory only reads it.
+        let factory = unsafe { self.r.dc.GetFactory() };
+        let geometry = factory
+            .ok()
+            // SAFETY: the factory is alive; the rounded rect is a local.
+            .and_then(|f| unsafe { f.CreateRoundedRectangleGeometry(&rounded(pill)) }.ok())
+            .and_then(|g| {
+                g.cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>()
+                    .ok()
+            });
+        let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: pill.left,
+                top: pill.top,
+                right: pill.right,
+                bottom: pill.bottom,
+            },
+            geometricMask: std::mem::ManuallyDrop::new(geometry),
+            maskAntialiasMode:
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
+        };
+        // SAFETY: the context is in a BeginDraw; every push is paired with pop_fade_clip. The
+        // layer holds its own reference to the geometry while pushed, so ours is released after.
+        unsafe {
+            self.r.dc.PushLayer(&params, None);
+        }
+        drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
+    }
+
     pub fn pop_fade_clip(&mut self) {
         // SAFETY: paired with push_fade_clip by the caller.
         unsafe { self.r.dc.PopLayer() };
@@ -1412,6 +1448,21 @@ impl Frame<'_> {
     pub fn pop_clip(&mut self) {
         // SAFETY: paired with push_clip by the caller.
         unsafe { self.r.dc.PopAxisAlignedClip() };
+    }
+
+    /// Move everything drawn from now on by (dx, dy) pixels, clips included; (0, 0) puts it
+    /// back. Not nested: each call replaces the last.
+    pub fn set_offset(&mut self, dx: f32, dy: f32) {
+        let m = Matrix3x2 {
+            M11: 1.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M31: dx,
+            M32: dy,
+        };
+        // SAFETY: the context is in a BeginDraw; the matrix is a valid local.
+        unsafe { self.r.dc.SetTransform(&m) };
     }
 
     fn draw_text(&mut self, text: &str, rect: (f32, f32, f32, f32), style: TextStyle, wrap: bool) {

@@ -11,11 +11,21 @@ pub struct SpringParams {
 }
 
 impl SpringParams {
-    /// Slightly under-damped: about 2.5% overshoot, settles in roughly a third of a second.
+    /// The card's shape: barely under-damped (damping ratio about 0.84, about 1% overshoot), so
+    /// it lands with a soft settle instead of a wobble, in roughly 0.4 s.
     pub const DEFAULT: Self = Self {
-        stiffness: 340.0,
-        damping: 28.0,
+        stiffness: 300.0,
+        damping: 29.0,
     };
+
+    /// The same speed with no overshoot at all (critically damped): for fades, colours and
+    /// content, where going past the target and back would read as a flicker.
+    pub fn without_overshoot(self) -> Self {
+        Self {
+            stiffness: self.stiffness,
+            damping: 2.0 * self.stiffness.max(0.0).sqrt(),
+        }
+    }
 
     /// Same motion curve played `speed` times faster (1.0 = unchanged).
     pub fn with_speed(self, speed: f32) -> Self {
@@ -50,8 +60,16 @@ impl Spring {
         self.value += self.velocity * dt;
     }
 
+    /// Close enough to rest for a value measured in pixels.
     pub fn is_settled(&self) -> bool {
-        (self.value - self.target).abs() < 0.05 && self.velocity.abs() < 0.05
+        self.is_settled_within(0.05)
+    }
+
+    /// Close enough to rest, for a spring whose whole range is about `eps / 0.05` pixels wide:
+    /// a 0..1 fade needs a much finer limit than a size in pixels, or the last step of the
+    /// fade shows as a jump when the spring snaps to its target.
+    pub fn is_settled_within(&self, eps: f32) -> bool {
+        (self.value - self.target).abs() < eps && self.velocity.abs() < eps
     }
 
     /// Jump to the target and stop.
@@ -120,6 +138,30 @@ mod tests {
         let peak = run(&mut s, SpringParams::DEFAULT, 2.0);
         assert!(peak > 100.0, "expected a little overshoot, peak {peak}");
         assert!(peak < 105.0, "overshoot too large, peak {peak}");
+    }
+
+    #[test]
+    fn fine_settling_waits_for_the_last_percent() {
+        let mut s = Spring::new(0.0);
+        s.target = 1.0;
+        s.value = 0.97;
+        assert!(s.is_settled(), "coarse limit is for pixels");
+        assert!(
+            !s.is_settled_within(0.002),
+            "a fade must not snap the last 3%"
+        );
+    }
+
+    #[test]
+    fn without_overshoot_never_passes_the_target() {
+        for speed in [0.5, 1.0, 2.0] {
+            let p = SpringParams::DEFAULT.with_speed(speed).without_overshoot();
+            let mut s = Spring::new(0.0);
+            s.target = 1.0;
+            let peak = run(&mut s, p, 3.0);
+            assert!(peak <= 1.0 + 1e-4, "speed {speed}: peak {peak}");
+            assert!(s.is_settled());
+        }
     }
 
     #[test]

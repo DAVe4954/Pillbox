@@ -97,6 +97,9 @@ pub struct WidgetData {
     pub sys: SysView,
     pub time: String,
     pub date: String,
+    /// "5.12.2026" and "Saturday", for the Clock tile.
+    pub numeric_date: String,
+    pub weekday: &'static str,
     /// Hours since midnight, fractional, for the 24-hour dial.
     pub day_hours: f32,
     pub clock_color: Option<Rgba>,
@@ -301,15 +304,38 @@ pub fn paint_tile(
     let (l, t, r, b) = rect;
     match kind {
         WidgetKind::Clock => {
+            // The weekday sits on the title row, across from "Clock"; the date gets its own,
+            // larger line under the time so it reads at a glance.
             title(f, cx, rect, "\u{E823}", "Clock");
-            big(
-                f,
-                cx,
-                rect,
-                &d.time,
-                d.clock_color.map_or(cx.text(), |c| c.fade(cx.alpha)),
+            f.text(
+                d.weekday,
+                l + 60.0 * k,
+                t + 6.0 * k,
+                r - 10.0 * k,
+                t + 22.0 * k,
+                label(11.0 * k, true, cx.dim(), Align::Right),
             );
-            small(f, cx, rect, &d.date);
+            f.text(
+                &d.time,
+                l + 10.0 * k,
+                t + 20.0 * k,
+                r - 8.0 * k,
+                b - 26.0 * k,
+                label(
+                    24.0 * k,
+                    true,
+                    d.clock_color.map_or(cx.text(), |c| c.fade(cx.alpha)),
+                    Align::Left,
+                ),
+            );
+            f.text(
+                &d.numeric_date,
+                l + 10.0 * k,
+                b - 28.0 * k,
+                r - 8.0 * k,
+                b - 7.0 * k,
+                label(14.0 * k, true, cx.text().fade(0.78), Align::Left),
+            );
         }
         WidgetKind::DayClock => {
             // A 24-hour dial: midnight at the bottom, noon at the top, the sun's arc shaded.

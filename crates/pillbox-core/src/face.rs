@@ -47,6 +47,25 @@ pub fn format_date(t: LocalTime) -> String {
     format!("{weekday} {} {month}", t.day)
 }
 
+/// "5.12.2026": day, month, year, without leading zeros.
+pub fn numeric_date(t: LocalTime) -> String {
+    format!("{}.{}.{}", t.day, t.month, t.year)
+}
+
+/// "Saturday".
+pub fn weekday_name(t: LocalTime) -> &'static str {
+    const NAMES: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    NAMES.get(usize::from(t.weekday)).copied().unwrap_or("")
+}
+
 /// The time with the pill clock's options: "14:05", "09:05", "14:05:09" or "2:05:09 PM".
 pub fn format_time_with(
     t: LocalTime,
@@ -107,9 +126,11 @@ pub fn day_progress(t: LocalTime) -> f32 {
     (seconds as f32 / 86_400.0).clamp(0.0, 1.0)
 }
 
-/// Milliseconds until the next minute starts (plus a little, so the clock has ticked over).
-pub fn ms_until_next_minute(t: LocalTime) -> u32 {
-    (60 - u32::from(t.second.min(59))) * 1000 + 50
+/// Milliseconds until the next minute starts on the Windows clock, from its current second and
+/// millisecond (plus a little, so the clock has surely ticked over when the timer fires).
+pub fn ms_until_next_minute(second: u8, millis: u16) -> u32 {
+    let elapsed = u32::from(second.min(59)) * 1000 + u32::from(millis.min(999));
+    60_000 - elapsed + 15
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -671,10 +692,28 @@ mod tests {
 
     #[test]
     fn next_minute_delay() {
-        assert_eq!(ms_until_next_minute(at(1, 1, 0)), 60_050);
-        assert_eq!(ms_until_next_minute(at(1, 1, 59)), 1_050);
-        // A leap second (60) must not underflow.
-        assert_eq!(ms_until_next_minute(at(1, 1, 60)), 1_050);
+        assert_eq!(ms_until_next_minute(0, 0), 60_015);
+        assert_eq!(ms_until_next_minute(59, 0), 1_015);
+        // The milliseconds count, so the tick lands just after the minute, not up to 1 s late.
+        assert_eq!(ms_until_next_minute(59, 900), 115);
+        assert_eq!(ms_until_next_minute(30, 500), 29_515);
+        // A leap second (60) or odd milliseconds must not underflow.
+        assert_eq!(ms_until_next_minute(60, 5000), 16);
+    }
+
+    #[test]
+    fn numeric_date_and_weekday() {
+        let t = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 5,
+            weekday: 6,
+            ..at(9, 50, 0)
+        };
+        assert_eq!(numeric_date(t), "5.12.2026");
+        assert_eq!(weekday_name(t), "Saturday");
+        assert_eq!(weekday_name(LocalTime { weekday: 1, ..t }), "Monday");
+        assert_eq!(weekday_name(LocalTime { weekday: 9, ..t }), "");
     }
 
     #[test]

@@ -9,18 +9,42 @@ use eframe::egui::{
 
 // ---- colours ----------------------------------------------------------------------------------
 
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x17, 0x17, 0x19);
-pub const CONTENT: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x20);
-pub const CARD: Color32 = Color32::from_rgb(0x25, 0x25, 0x29);
-pub const CARD_EDGE: Color32 = Color32::from_rgb(0x2F, 0x2F, 0x34);
-pub const TILE: Color32 = Color32::from_rgb(0x32, 0x32, 0x37);
-pub const FIELD: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1D);
-pub const HOVER: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x30);
-pub const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF4);
-pub const SUB: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA2);
-pub const FAINT: Color32 = Color32::from_rgb(0x6A, 0x6A, 0x72);
-pub const GOOD: Color32 = Color32::from_rgb(0x6F, 0xD8, 0x9A);
-pub const BAD: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
+// Warm graphite, darkest at the edges: the sidebar sits back, the content column comes forward,
+// and the section surfaces are the lightest plane. Text contrast on a surface: TEXT about 14:1,
+// SUB about 6.5:1, FAINT (hints only) about 4.4:1.
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x12, 0x12, 0x11);
+pub const CONTENT: Color32 = Color32::from_rgb(0x17, 0x17, 0x16);
+/// A section's surface.
+pub const CARD: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1C);
+/// Hairlines: between rows, around fields and trays.
+pub const CARD_EDGE: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x29);
+/// Raised things on a surface: buttons, chips, the chosen segment.
+pub const TILE: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2A);
+/// Sunk things: text boxes, switch tracks, segment trays.
+pub const FIELD: Color32 = Color32::from_rgb(0x13, 0x13, 0x12);
+pub const HOVER: Color32 = Color32::from_rgb(0x26, 0x26, 0x23);
+pub const TEXT: Color32 = Color32::from_rgb(0xED, 0xEB, 0xE6);
+pub const SUB: Color32 = Color32::from_rgb(0xA3, 0xA1, 0x9A);
+pub const FAINT: Color32 = Color32::from_rgb(0x80, 0x7E, 0x78);
+pub const GOOD: Color32 = Color32::from_rgb(0x8F, 0xCB, 0x9B);
+pub const BAD: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x7E);
+
+/// How long the small state changes take (hover, switch, segment), seconds.
+pub const EASE_TIME: f32 = 0.16;
+
+/// `animate_value_with_time` with an ease-out curve, for things that slide (the chosen
+/// segment, the sidebar marker).
+pub fn glide(ui: &Ui, id: Id, target: f32) -> f32 {
+    ui.ctx()
+        .animate_value_with_time(id, target, EASE_TIME + 0.06)
+}
+
+/// 0..1 for a hover or a state, eased.
+pub fn ease_bool(ui: &Ui, id: Id, on: bool) -> f32 {
+    let t = ui.ctx().animate_bool_with_time(id, on, EASE_TIME);
+    // Ease out: quick to answer, gentle to settle.
+    1.0 - (1.0 - t) * (1.0 - t)
+}
 
 /// The accent colour (Pillbox's own, from the draft settings), set on the style each frame.
 pub fn accent(ui: &Ui) -> Color32 {
@@ -31,9 +55,15 @@ pub fn accent(ui: &Ui) -> Color32 {
 
 pub const SEMIBOLD: &str = "semibold";
 pub const ICONS: &str = "icons";
+pub const DISPLAY: &str = "display";
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Bahnschrift (falls back to Segoe UI Semibold): page titles, section headings, numbers.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(DISPLAY.into()))
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -75,6 +105,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     let fluent = add("fluent", "SegoeIcons.ttf");
     let mdl2 = add("mdl2", "segmdl2.ttf");
     let emoji = add("emoji", "seguiemj.ttf");
+    let bahn = add("bahnschrift", "bahnschrift.ttf");
     let mut proportional = Vec::new();
     if regular {
         proportional.push("segoe".to_string());
@@ -88,6 +119,11 @@ pub fn install_fonts(ctx: &egui::Context) {
         semibold.push("segoe-sb".to_string());
     }
     semibold.extend(proportional.iter().cloned());
+    let mut display = Vec::new();
+    if bahn {
+        display.push("bahnschrift".to_string());
+    }
+    display.extend(semibold.iter().cloned());
     let mut icons = Vec::new();
     if fluent {
         icons.push("fluent".to_string());
@@ -102,6 +138,9 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    fonts
+        .families
+        .insert(FontFamily::Name(DISPLAY.into()), display);
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
     ctx.set_fonts(fonts);
 }
@@ -213,29 +252,50 @@ impl<'u> Section<'u> {
     fn open_card(&mut self) -> &mut Ui {
         match self.card.take() {
             Some(card) => {
+                // A hairline between rows, starting where the text starts (not under the
+                // icons), so the icon column reads as one quiet line.
                 let ui = &card.content_ui;
                 let rect = ui.available_rect_before_wrap();
                 let y = rect.top();
                 ui.painter().line_segment(
                     [
-                        Pos2::new(rect.left() + 16.0, y),
-                        Pos2::new(rect.right() - 16.0, y),
+                        Pos2::new(rect.left() + ROW_TEXT_X, y),
+                        Pos2::new(rect.right() - 20.0, y),
                     ],
                     Stroke::new(1.0_f32, CARD_EDGE),
                 );
                 self.card = Some(card);
             }
             None => {
-                self.ui.add_space(14.0);
-                self.ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(&self.title).font(semibold(13.0)).color(SUB));
-                });
-                self.ui.add_space(6.0);
+                // The heading: a calm display-face title with a hairline running on to the
+                // right edge, so sections divide the page without boxes around them.
+                self.ui.add_space(30.0);
+                let font = display(15.5);
+                let w = text_width(self.ui, &self.title, &font);
+                let (rect, _) = self
+                    .ui
+                    .allocate_exact_size(vec2(self.ui.available_width(), 20.0), Sense::hover());
+                self.ui.painter().text(
+                    Pos2::new(rect.left() + 2.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &self.title,
+                    font,
+                    SUB,
+                );
+                let line_y = rect.center().y + 1.0;
+                if rect.left() + w + 18.0 < rect.right() {
+                    self.ui.painter().line_segment(
+                        [
+                            Pos2::new(rect.left() + w + 16.0, line_y),
+                            Pos2::new(rect.right(), line_y),
+                        ],
+                        Stroke::new(1.0_f32, CARD_EDGE),
+                    );
+                }
+                self.ui.add_space(10.0);
                 let frame = egui::Frame::new()
                     .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, CARD_EDGE))
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(CornerRadius::same(14))
                     .inner_margin(Margin::same(0));
                 let mut prepared = frame.begin(self.ui);
                 prepared.content_ui.spacing_mut().item_spacing.y = 0.0;
@@ -270,12 +330,11 @@ impl<'u> Section<'u> {
         row_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.set_min_height(38.0);
+                ui.set_min_height(40.0);
                 icon_tile(ui, glyph);
-                ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     control(ui);
-                    ui.add_space(12.0);
+                    ui.add_space(20.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         row_text(ui, title, sub);
                     });
@@ -301,14 +360,20 @@ impl<'u> Section<'u> {
         row_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.set_min_height(38.0);
+                ui.set_min_height(40.0);
                 icon_tile(ui, glyph);
-                ui.add_space(4.0);
                 row_text(ui, title, sub);
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.spacing_mut().item_spacing.y = 8.0;
-            body(ui);
+            // The body lines up with the row's text, not with its icon.
+            ui.horizontal(|ui| {
+                ui.add_space(ROW_TEXT_X - 20.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    body(ui);
+                });
+            });
         });
     }
 
@@ -319,34 +384,39 @@ impl<'u> Section<'u> {
     }
 }
 
+/// Where a row's text starts, from the surface's left edge: the row's padding, then the icon
+/// column. Hairlines and block bodies line up with it.
+const ROW_TEXT_X: f32 = 20.0 + 36.0;
+
 fn row_frame() -> egui::Frame {
-    egui::Frame::new().inner_margin(Margin::symmetric(16, 11))
+    egui::Frame::new().inner_margin(Margin::symmetric(20, 13))
 }
 
+/// The row's icon: a plain, dim glyph in its own column (no tile behind it), so the eye goes
+/// to the words and the control.
 fn icon_tile(ui: &mut Ui, glyph: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, TILE);
+    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
     ui.painter().text(
-        rect.center(),
+        Pos2::new(rect.left() + 9.0, rect.center().y),
         Align2::CENTER_CENTER,
         glyph,
-        icon_font(16.0),
-        TEXT,
+        icon_font(15.5),
+        SUB,
     );
+    // With the row's item spacing (8) after it, the text starts at `ROW_TEXT_X`.
 }
 
 fn row_text(ui: &mut Ui, title: &str, sub: &str) {
+    let title = RichText::new(title).font(regular(14.5)).color(TEXT);
     if sub.is_empty() {
         // A title alone sits in the middle of the row, level with the icon and the control.
-        ui.add(egui::Label::new(RichText::new(title).font(semibold(14.0)).color(TEXT)).wrap());
+        ui.add(egui::Label::new(title).wrap());
         return;
     }
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(egui::Label::new(RichText::new(title).font(semibold(14.0)).color(TEXT)).wrap());
-        if !sub.is_empty() {
-            ui.add(egui::Label::new(RichText::new(sub).font(regular(12.5)).color(SUB)).wrap());
-        }
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.add(egui::Label::new(title).wrap());
+        ui.add(egui::Label::new(RichText::new(sub).font(regular(12.5)).color(SUB)).wrap());
     });
 }
 
@@ -357,13 +427,17 @@ pub fn note(ui: &mut Ui, text: &str) {
 
 // ---- controls ---------------------------------------------------------------------------------
 
+/// The switch's size.
+pub const TOGGLE_W: f32 = 40.0;
+pub const TOGGLE_H: f32 = 22.0;
+
 /// An on/off switch. Returns true when it was flipped.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> bool {
     toggle_enabled(ui, on, true)
 }
 
 pub fn toggle_enabled(ui: &mut Ui, on: &mut bool, enabled: bool) -> bool {
-    let size = vec2(42.0, 24.0);
+    let size = vec2(TOGGLE_W, TOGGLE_H);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -376,38 +450,37 @@ pub fn toggle_enabled(ui: &mut Ui, on: &mut bool, enabled: bool) -> bool {
         flipped = true;
         resp.mark_changed();
     }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    // The knob travels with an ease-out; the track's colour follows it.
+    let t = ease_bool(ui, resp.id, *on);
+    let hover = ease_bool(ui, resp.id.with("hover"), resp.hovered() && enabled);
     let accent = accent(ui);
-    let off_fill = if resp.hovered() && enabled {
-        HOVER
-    } else {
-        FIELD
-    };
+    let off_fill = lerp_color(FIELD, HOVER, hover);
     let fill = lerp_color(off_fill, accent, t);
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
     let p = ui.painter();
-    p.rect_filled(rect, 12.0, fade(fill));
+    let r = TOGGLE_H / 2.0;
+    p.rect_filled(rect, r, fade(fill));
     if t < 1.0 {
         p.rect_stroke(
             rect,
-            12.0,
+            r,
             Stroke::new(
                 1.0_f32,
-                fade(Color32::from_rgb(0x55, 0x55, 0x5C)).gamma_multiply(1.0 - t),
+                fade(Color32::from_rgb(0x46, 0x46, 0x42)).gamma_multiply(1.0 - t),
             ),
             StrokeKind::Inside,
         );
     }
-    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), t);
-    let knob = lerp_color(Color32::from_rgb(0xC8, 0xC8, 0xCE), Color32::WHITE, t);
-    p.circle_filled(Pos2::new(x, rect.center().y), 7.5 + t, fade(knob));
+    let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
+    let knob = lerp_color(Color32::from_rgb(0xB8, 0xB6, 0xAF), Color32::WHITE, t);
+    p.circle_filled(Pos2::new(x, rect.center().y), r - 4.0 + t, fade(knob));
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     flipped
 }
 
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
@@ -430,20 +503,44 @@ pub fn segmented_enabled<T: PartialEq + Copy>(
         .map(|(_, label)| text_width(ui, label, &font) + 2.0 * pad)
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(total, 32.0), Sense::hover());
+    let (rect, tray) = ui.allocate_exact_size(vec2(total, 32.0), Sense::hover());
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
-    ui.painter().rect_filled(rect, 9.0, FIELD);
+    ui.painter().rect_filled(rect, 10.0, FIELD);
     ui.painter().rect_stroke(
         rect,
-        9.0,
+        10.0,
         Stroke::new(1.0_f32, CARD_EDGE),
         StrokeKind::Inside,
     );
+    // The chosen option's raised plate glides to a new choice instead of jumping.
+    let mut offset = 3.0;
+    let mut plate = None;
+    for ((option, _), w) in options.iter().zip(&widths) {
+        if *value == *option {
+            plate = Some((offset, *w));
+        }
+        offset += w;
+    }
+    if let Some((at, w)) = plate {
+        let at = glide(ui, tray.id.with("plate-x"), at);
+        let w = glide(ui, tray.id.with("plate-w"), w);
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + at, rect.top() + 3.0),
+            vec2(w, rect.height() - 6.0),
+        );
+        ui.painter().rect_filled(r, 8.0, fade(TILE));
+        ui.painter().rect_stroke(
+            r,
+            8.0,
+            Stroke::new(1.0_f32, fade(Color32::from_rgb(0x3A, 0x3A, 0x36))),
+            StrokeKind::Inside,
+        );
+    }
     let mut x = rect.left() + 3.0;
     let mut changed = false;
     for ((option, label), w) in options.iter().zip(widths) {
         let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), vec2(w, rect.height() - 6.0));
-        let id = ui.id().with(("seg", label, x as i32));
+        let id = tray.id.with(("seg", label));
         let sense = if enabled {
             Sense::click()
         } else {
@@ -451,11 +548,10 @@ pub fn segmented_enabled<T: PartialEq + Copy>(
         };
         let resp = ui.interact(r, id, sense);
         let chosen = *value == *option;
-        if chosen {
+        let hover = ease_bool(ui, id.with("hover"), resp.hovered() && enabled && !chosen);
+        if hover > 0.0 {
             ui.painter()
-                .rect_filled(r, 7.0, fade(Color32::from_rgb(0x3E, 0x3E, 0x45)));
-        } else if resp.hovered() && enabled {
-            ui.painter().rect_filled(r, 7.0, HOVER);
+                .rect_filled(r, 8.0, HOVER.gamma_multiply(hover));
         }
         ui.painter().text(
             r.center(),
@@ -507,14 +603,15 @@ pub fn slider_enabled(
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
     // Right to left: the value text first, then the track.
     let label = show(*value);
-    let label_w =
-        text_width(ui, &show(hi), &regular(13.0)).max(text_width(ui, &label, &regular(13.0)));
+    // The value in the display face: figures that line up and read at a glance.
+    let font = display(14.0);
+    let label_w = text_width(ui, &show(hi), &font).max(text_width(ui, &label, &font));
     let (text_rect, _) = ui.allocate_exact_size(vec2(label_w.max(44.0), 24.0), Sense::hover());
     ui.painter().text(
         text_rect.right_center(),
         Align2::RIGHT_CENTER,
         &label,
-        regular(13.0),
+        font,
         fade(TEXT),
     );
     ui.add_space(6.0);
@@ -548,19 +645,18 @@ pub fn slider_enabled(
     };
     let x = track.left() + t * track.width();
     let p = ui.painter();
-    p.rect_filled(track, 2.0, fade(Color32::from_rgb(0x44, 0x44, 0x4B)));
+    let thin = Rect::from_center_size(track.center(), vec2(track.width(), 3.0));
+    p.rect_filled(thin, 1.5, fade(Color32::from_rgb(0x3A, 0x3A, 0x36)));
     p.rect_filled(
-        Rect::from_min_max(track.min, Pos2::new(x, track.max.y)),
-        2.0,
+        Rect::from_min_max(thin.min, Pos2::new(x, thin.max.y)),
+        1.5,
         fade(accent(ui)),
     );
-    let grow = if resp.hovered() || resp.dragged() {
-        1.0
-    } else {
-        0.0
-    };
-    p.circle_filled(Pos2::new(x, track.center().y), 8.0 + grow, fade(accent(ui)));
-    p.circle_filled(Pos2::new(x, track.center().y), 3.5, fade(Color32::WHITE));
+    // A white knob ringed in the accent; it swells a little under the pointer.
+    let grow = ease_bool(ui, resp.id.with("grow"), resp.hovered() || resp.dragged());
+    let center = Pos2::new(x, track.center().y);
+    p.circle_filled(center, 7.5 + 1.5 * grow, fade(accent(ui)));
+    p.circle_filled(center, 5.0 + 0.5 * grow, fade(Color32::WHITE));
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -650,19 +746,25 @@ pub fn button_enabled(ui: &mut Ui, glyph: &str, label: &str, enabled: bool) -> R
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.4) };
+    let hover = ease_bool(ui, resp.id.with("hover"), enabled && resp.hovered());
     let fill = if enabled && resp.is_pointer_button_down_on() {
-        Color32::from_rgb(0x40, 0x40, 0x47)
-    } else if enabled && resp.hovered() {
-        Color32::from_rgb(0x38, 0x38, 0x3E)
+        Color32::from_rgb(0x3A, 0x3A, 0x36)
     } else {
-        Color32::from_rgb(0x30, 0x30, 0x35)
+        lerp_color(TILE, Color32::from_rgb(0x34, 0x34, 0x30), hover)
     };
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, fade(fill));
+    p.rect_filled(rect, 9.0, fade(fill));
     p.rect_stroke(
         rect,
-        8.0,
-        Stroke::new(1.0_f32, fade(CARD_EDGE)),
+        9.0,
+        Stroke::new(
+            1.0_f32,
+            fade(lerp_color(
+                Color32::from_rgb(0x38, 0x38, 0x34),
+                Color32::from_rgb(0x48, 0x48, 0x43),
+                hover,
+            )),
+        ),
         StrokeKind::Inside,
     );
     let mut x = rect.left() + 12.0;
@@ -693,10 +795,12 @@ pub fn button_enabled(ui: &mut Ui, glyph: &str, label: &str, enabled: bool) -> R
 /// A small square icon button (remove, move up, ...).
 pub fn icon_button(ui: &mut Ui, glyph: &str, hint: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 7.0, HOVER);
+    let hover = ease_bool(ui, resp.id.with("hover"), resp.hovered());
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8.0, HOVER.gamma_multiply(hover));
     }
-    let color = if resp.hovered() { TEXT } else { SUB };
+    let color = lerp_color(SUB, TEXT, hover);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,

@@ -191,7 +191,7 @@ pub fn wifi_summary(radio: Option<bool>, adapter: bool, nets: &[WifiNet]) -> Str
 }
 
 /// The grey line under "Bluetooth" on its card.
-pub fn bt_summary(radio: Option<bool>, devices: &[BtDevice]) -> String {
+pub fn bt_summary(radio: Option<bool>, devices: &[BtDevice], names: &BtNames) -> String {
     match radio {
         None => "No Bluetooth".to_string(),
         Some(false) => "Off".to_string(),
@@ -199,11 +199,81 @@ pub fn bt_summary(radio: Option<bool>, devices: &[BtDevice]) -> String {
             let connected: Vec<&BtDevice> = devices.iter().filter(|d| d.connected).collect();
             match connected.as_slice() {
                 [] => "Not connected".to_string(),
-                [one] => one.name.clone(),
+                [one] => names.shown(one).to_string(),
                 many => format!("{} connected", many.len()),
             }
         }
     }
+}
+
+/// Longest name a device can be given, in characters.
+pub const BT_NAME_MAX: usize = 40;
+
+/// Names the user gave Bluetooth devices, shown in Pillbox instead of the names Windows has.
+/// Kept by device address, so a name follows the device when Windows renames it. Saved as a
+/// small JSON object: `{"A0B1C2D3E4F5": "Dad's headphones"}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BtNames(std::collections::BTreeMap<u64, String>);
+
+impl BtNames {
+    /// No names.
+    pub const EMPTY: Self = Self(std::collections::BTreeMap::new());
+
+    /// Reads the saved names; anything unreadable is skipped (a broken file gives no names).
+    pub fn parse(json: &str) -> Self {
+        let map: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(json).unwrap_or_default();
+        Self(
+            map.into_iter()
+                .filter_map(|(key, name)| {
+                    let address = u64::from_str_radix(&key, 16).ok()?;
+                    let name = clean_name(&name)?;
+                    Some((address, name))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn to_json(&self) -> String {
+        let map: std::collections::BTreeMap<String, &str> = self
+            .0
+            .iter()
+            .map(|(address, name)| (format!("{address:012X}"), name.as_str()))
+            .collect();
+        serde_json::to_string_pretty(&map).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// The name the user gave this device, if any.
+    pub fn get(&self, address: u64) -> Option<&str> {
+        self.0.get(&address).map(String::as_str)
+    }
+
+    /// The name to show for a device: the user's, else Windows'.
+    pub fn shown<'a>(&'a self, device: &'a BtDevice) -> &'a str {
+        self.get(device.address).unwrap_or(&device.name)
+    }
+
+    /// Give a device a name. An empty name, or Windows' own name, removes the user's name.
+    /// Returns whether anything changed.
+    pub fn set(&mut self, device: &BtDevice, name: &str) -> bool {
+        let before = self.0.get(&device.address).cloned();
+        match clean_name(name).filter(|n| *n != device.name.trim()) {
+            Some(n) => self.0.insert(device.address, n),
+            None => self.0.remove(&device.address),
+        };
+        self.0.get(&device.address).cloned() != before
+    }
+}
+
+/// Trimmed, single-line, at most `BT_NAME_MAX` characters; `None` when nothing is left.
+fn clean_name(name: &str) -> Option<String> {
+    let one_line: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed: String = one_line.trim().chars().take(BT_NAME_MAX).collect();
+    let trimmed = trimmed.trim_end().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 #[cfg(test)]
@@ -329,10 +399,48 @@ mod tests {
             dev("Buds", 1, true, BtKind::Audio, true),
             dev("Mouse", 2, true, BtKind::Input, false),
         ];
-        assert_eq!(bt_summary(None, &[]), "No Bluetooth");
-        assert_eq!(bt_summary(Some(false), &one), "Off");
-        assert_eq!(bt_summary(Some(true), &[]), "Not connected");
-        assert_eq!(bt_summary(Some(true), &one), "Buds");
-        assert_eq!(bt_summary(Some(true), &two), "2 connected");
+        let none = BtNames::default();
+        assert_eq!(bt_summary(None, &[], &none), "No Bluetooth");
+        assert_eq!(bt_summary(Some(false), &one, &none), "Off");
+        assert_eq!(bt_summary(Some(true), &[], &none), "Not connected");
+        assert_eq!(bt_summary(Some(true), &one, &none), "Buds");
+        assert_eq!(bt_summary(Some(true), &two, &none), "2 connected");
+        let mut named = BtNames::default();
+        named.set(&one[0], "Dad's buds");
+        assert_eq!(bt_summary(Some(true), &one, &named), "Dad's buds");
+    }
+
+    #[test]
+    fn device_names_set_clear_and_round_trip() {
+        let buds = dev("WH-1000XM4", 0xA0B1_C2D3_E4F5, true, BtKind::Audio, true);
+        let mut names = BtNames::default();
+        assert_eq!(names.shown(&buds), "WH-1000XM4");
+        assert!(names.set(&buds, "  Dad's\nheadphones  "));
+        assert_eq!(names.shown(&buds), "Dad's headphones");
+        assert!(
+            !names.set(&buds, "Dad's headphones"),
+            "same name: no change"
+        );
+        let json = names.to_json();
+        assert!(json.contains("A0B1C2D3E4F5"), "{json}");
+        assert_eq!(BtNames::parse(&json), names);
+        // Windows' own name or an empty one gives the device its Windows name back.
+        assert!(names.set(&buds, " WH-1000XM4 "));
+        assert_eq!(names.get(buds.address), None);
+        names.set(&buds, "x");
+        assert!(names.set(&buds, "   "));
+        assert_eq!(names.shown(&buds), "WH-1000XM4");
+        // Long names are cut; broken files and bad keys are skipped.
+        names.set(&buds, &"a".repeat(100));
+        assert_eq!(names.shown(&buds).chars().count(), BT_NAME_MAX);
+        assert_eq!(BtNames::parse("not json"), BtNames::default());
+        assert_eq!(
+            BtNames::parse(r#"{"zz": "x", "01": " ", "02": "Mouse"}"#).get(2),
+            Some("Mouse")
+        );
+        assert_eq!(
+            BtNames::parse(r#"{"zz": "x", "01": " "}"#),
+            BtNames::default()
+        );
     }
 }

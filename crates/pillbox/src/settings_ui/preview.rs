@@ -9,10 +9,14 @@ use eframe::egui::{
 };
 use pillbox_core::theme::{Rgba, Theme};
 
-/// The pretend desktop behind the previews: a blue to purple wash, like the screenshots.
+/// The pretend desktop behind the previews: a muted dusk, slate above and warm clay below, so
+/// glass has something to show without the previews shouting.
+pub const WALL_TOP: u32 = 0x34403F;
+pub const WALL_BOTTOM: u32 = 0x5E4C40;
+
 pub fn wallpaper(x: f32, y: f32) -> Rgba {
     let t = (0.35 * x + 0.65 * y).clamp(0.0, 1.0);
-    Rgba::rgb(0x3A4B7A).lerp(Rgba::rgb(0x6B4A7E), t)
+    Rgba::rgb(WALL_TOP).lerp(Rgba::rgb(WALL_BOTTOM), t)
 }
 
 /// Paint `rect` with a picture of the theme's body `clock` seconds in, corners rounded by

@@ -422,6 +422,13 @@ pub fn local_time() -> LocalTime {
     }
 }
 
+/// Milliseconds until the Windows clock starts its next minute.
+pub fn ms_until_next_minute() -> u32 {
+    // SAFETY: no arguments; returns a plain struct by value.
+    let t = unsafe { GetLocalTime() };
+    pillbox_core::face::ms_until_next_minute(t.wSecond as u8, t.wMilliseconds)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,

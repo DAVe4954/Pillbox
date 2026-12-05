@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     platform::gfx::{Align, Frame, ImageSlot},
-    scene::{Action, Hit, LinkPanel, Rect, icon, label},
+    scene::{Action, Field, Hit, LinkPanel, Rect, icon, label},
 };
 
 // More Segoe Fluent Icons glyphs.
@@ -28,6 +28,7 @@ const G_MOUSE: &str = "\u{E962}";
 const G_KEYBOARD: &str = "\u{E765}";
 const G_GAMEPAD: &str = "\u{E7FC}";
 const G_PC: &str = "\u{E7F8}";
+const G_RENAME: &str = "\u{E70F}";
 
 // Layout, in logical px from the top of the content area.
 /// A slider row.
@@ -190,7 +191,7 @@ fn link_cards(f: &mut Frame<'_>, cx: &Ctx<'_>, (cl, t, cr, b): Rect, hits: &mut 
                 "Bluetooth",
                 c.bluetooth,
                 Action::Bluetooth,
-                links::bt_summary(c.bluetooth, l.bluetooth),
+                links::bt_summary(c.bluetooth, l.bluetooth, l.bt_names),
             ),
         };
         let left = cl + i as f32 * (w + gap);
@@ -285,6 +286,10 @@ struct RowView<'a> {
     button: Option<(&'static str, Action, bool)>,
     /// A switch is in progress: show that instead of the button.
     busy: bool,
+    /// A Bluetooth device's address: a pencil shows on hover to rename it.
+    rename: Option<u64>,
+    /// Its name is being typed: a text box replaces the title.
+    editing: bool,
 }
 
 /// The open list under the cards. Returns how far it can scroll.
@@ -402,6 +407,8 @@ fn wifi_rows<'a>(cx: &Ctx<'a>) -> (Vec<RowView<'a>>, &'static str) {
                 strong: n.connected,
                 button,
                 busy: l.busy == Some(n.ssid.as_str()),
+                rename: None,
+                editing: false,
             }
         })
         .collect();
@@ -447,18 +454,25 @@ fn bluetooth_rows<'a>(cx: &Ctx<'a>) -> (Vec<RowView<'a>>, &'static str) {
             } else {
                 Some(("Connect", Action::BtConnect(d.address), true))
             };
+            let state = if d.connected {
+                "Connected"
+            } else {
+                "Not connected"
+            };
+            // A device with a name given in Pillbox also shows the name Windows knows it by.
+            let sub = match l.bt_names.get(d.address) {
+                Some(_) => format!("{state} · {}", d.name),
+                None => state.to_string(),
+            };
             RowView {
                 icon: RowIcon::Glyph(glyph),
-                title: &d.name,
-                sub: if d.connected {
-                    "Connected"
-                } else {
-                    "Not connected"
-                }
-                .to_string(),
+                title: l.bt_names.shown(d),
+                sub,
                 strong: d.connected,
                 button,
                 busy: l.busy == Some(d.name.as_str()),
+                rename: Some(d.address),
+                editing: l.bt_renaming == Some(d.address),
             }
         })
         .collect();
@@ -537,6 +551,44 @@ fn list_rows(
             }
         }
         let text_l = cl + 38.0 * k;
+        if row.editing {
+            // The name becomes a text box; Enter keeps it, Esc leaves the old one.
+            let mut tmp = Vec::new();
+            super::text_field(
+                f,
+                cx,
+                (text_l - 8.0 * k, y + 5.0 * k, text_r, y + row_h - 5.0 * k),
+                Field::BtName,
+                "Name it (empty = Windows' name)",
+                None,
+                &mut tmp,
+            );
+            for h in tmp {
+                push_clipped(&sc, hits, h.rect, h.action);
+            }
+            continue;
+        }
+        let mut text_r = text_r;
+        if let Some(address) = row.rename.filter(|_| cx.hovered(rect)) {
+            // On hover, a pencil after the text area: rename the device.
+            let size = 24.0 * k;
+            let center = (text_r - size / 2.0, y + row_h / 2.0);
+            let mut tmp = Vec::new();
+            icon_button(
+                f,
+                cx,
+                center,
+                size,
+                G_RENAME,
+                cx.dim(),
+                Action::BtRename(address),
+                &mut tmp,
+            );
+            for h in tmp {
+                push_clipped(&sc, hits, h.rect, h.action);
+            }
+            text_r -= size + 4.0 * k;
+        }
         f.text(
             row.title,
             text_l,
