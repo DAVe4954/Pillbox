@@ -17,6 +17,41 @@ rules and opening the source app are all built (off by default).
 Words used for the M7 and M8 parts are in [GLOSSARY.md](../GLOSSARY.md): **flash**, **status**, **agent**,
 **session**, **notification**.
 
+## Added in 0.1.6
+
+0.1.5 was built but never released; 0.1.6 is the first release with everything below and the
+0.1.5 list after it.
+
+- **Clock card:** the date as `5.12.2026` (`face::numeric_date`), larger, under the time; the
+  full weekday (`face::weekday_name`) on the title row, across from "Clock".
+- **Clock follows the Windows clock:** the minute tick is aligned with the Windows clock's
+  milliseconds (`system::ms_until_next_minute`), and `WM_TIMECHANGE` (time set by hand, internet
+  time sync, time zone) and waking from sleep (`WM_POWERBROADCAST`) re-read the time at once
+  (`App::on_clock_changed`).
+- **Motion:** each spring has its own motion (`spring_motion` in `app.rs`). Only the card's
+  shape and the tab highlight may overshoot, by about 1% (`SpringParams::DEFAULT` is now
+  stiffness 300, damping 29). Fades, colours and content use `without_overshoot()`, and song
+  colours run at 0.7 speed. Springs that run 0..1 settle with a finer limit (0.002, not 0.05),
+  so the end of a fade no longer snaps. The open card's content cross-fades on a smoothstep
+  (`scene::ease`), settles 5 px down as it appears, and after a tab switch glides 14 px in from
+  the side the highlight moves towards (`Scene::tab_dir`, `Frame::set_offset`). The card's
+  contents are clipped to its rounded shape (`Frame::push_pill_clip`), so the tab row never
+  shows past the edge while the card grows.
+- **Bluetooth names:** a pencil on a hovered device in Controls > Bluetooth turns its name into
+  a text box (`Field::BtName`). Enter or a click elsewhere keeps it, Esc cancels, and an empty
+  name brings back Windows' name. Names are kept by device address in `bt_names.json`
+  (`links::BtNames`) and are shown in Pillbox only; Windows' own name is not changed (that
+  needs administrator rights). A named device shows its Windows name in its grey line. Dev aid:
+  `PILLBOX_FAKE_BT=list|rename|fake|fake-rename` (`fake` adds two pretend devices for a PC with
+  Bluetooth off).
+- **Settings look:** warm graphite colours (`settings_ui/kit.rs`), Bahnschrift (`kit::display`,
+  falls back to Segoe UI Semibold) for titles, section headings and numbers, and pages in three
+  sidebar groups (`GROUPS` in `settings_ui/mod.rs`) with a sliding selection plate. Sections
+  are soft surfaces without outlines, rows have plain icons instead of tiles, and the content
+  column is at most 720 px wide. Pages fade in (`PAGE_IN`), the chosen segment glides, and
+  switches, sliders and buttons ease (`kit::EASE_TIME`). The theme previews sit on a slate and
+  clay backdrop (`preview::WALL_TOP` / `WALL_BOTTOM`).
+
 ## Added in 0.1.5
 
 - **Hover names:** a button that is only an icon (the tab icons, the gear and the X, the bins,

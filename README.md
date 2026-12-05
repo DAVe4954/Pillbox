@@ -273,7 +273,7 @@ The long technical notes on every one of these, including exactly how phone tran
 
 ## Updating and removing it
 
-- **Update:** from version 0.1.5 on, click **Update to …** in Settings (or **Update now** on its About page). Pillbox downloads the new installer from this page, checks it, closes, updates itself and starts again; your settings stay. You can also download the newest `Pillbox-Setup-<version>.exe` from Releases and run it (needed once to get from 0.1.4 or older to 0.1.5).
+- **Update:** from version 0.1.6 on, click **Update to …** in Settings (or **Update now** on its About page). Pillbox downloads the new installer from this page, checks it, closes, updates itself and starts again; your settings stay. You can also download the newest `Pillbox-Setup-<version>.exe` from Releases and run it (needed once to get from 0.1.4 or older to 0.1.6; 0.1.5 was never released).
 - **Remove:** Windows **Settings > Apps > Installed apps > Pillbox > Uninstall**. This also removes the start-with-Windows entry. To erase every trace, also delete `%APPDATA%\Pillbox` and `%LOCALAPPDATA%\Pillbox`.
 - If you used the name **Island** before (an earlier version), Pillbox copies your old settings and data over the first time it starts, and moves the *Start with Windows* entry to the new name. The old folder is left alone and can be deleted.
 
