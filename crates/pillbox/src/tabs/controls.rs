@@ -67,6 +67,13 @@ pub fn controls(
 
 // ---- sliders ---------------------------------------------------------------------------------
 
+/// The two sliders as a Home tab tile: the same rows as the Controls tab, centred in `rect`.
+pub fn sliders_tile(f: &mut Frame<'_>, cx: &Ctx<'_>, (l, t, r, b): Rect, hits: &mut Vec<Hit>) {
+    let k = cx.k;
+    let top = t + ((b - t) - 2.0 * SLIDER_ROW * k) / 2.0;
+    sliders(f, cx, (l + 8.0 * k, top, r - 8.0 * k), hits);
+}
+
 fn sliders(f: &mut Frame<'_>, cx: &Ctx<'_>, (cl, ct, cr): (f32, f32, f32), hits: &mut Vec<Hit>) {
     let k = cx.k;
     let c = &cx.ui.controls;

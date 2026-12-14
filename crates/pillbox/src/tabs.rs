@@ -25,7 +25,7 @@ use crate::{
 mod activity;
 pub use activity::{CLAUDE_AUMID, CONNECT_STEPS, activity, can_new_chat};
 mod controls;
-pub use controls::controls;
+pub use controls::{controls, sliders_tile};
 mod notifications;
 pub use notifications::{badge, notifications};
 

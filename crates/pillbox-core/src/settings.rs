@@ -921,13 +921,15 @@ pub enum WidgetKind {
     YearProgress,
     DayClock,
     PlayTime,
+    /// The volume and brightness sliders of the Controls tab, as a full-width tile.
+    Sliders,
     /// Kept only so that settings files that list it still load: the System card is now its own
     /// window (`widgets.system_window`), no longer a tile on the Home tab. Dropped on load.
     System,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 22] = [
+    pub const ALL: [WidgetKind; 23] = [
         WidgetKind::Clock,
         WidgetKind::DayClock,
         WidgetKind::WorldClock,
@@ -944,6 +946,7 @@ impl WidgetKind {
         WidgetKind::YearProgress,
         WidgetKind::PcStats,
         WidgetKind::Battery,
+        WidgetKind::Sliders,
         WidgetKind::ScreenTime,
         WidgetKind::PlayTime,
         WidgetKind::Ping,
@@ -976,6 +979,7 @@ impl WidgetKind {
             WidgetKind::YearProgress => "Year progress",
             WidgetKind::DayClock => "Day clock",
             WidgetKind::PlayTime => "Play time",
+            WidgetKind::Sliders => "Volume and brightness",
             WidgetKind::System => "System",
         }
     }
@@ -2135,6 +2139,18 @@ mod tests {
         assert_eq!(s.script.stale_minutes, 2);
         assert_eq!(s.script.answer_seconds, 5);
         assert_eq!(s.script.hidden_agents, ["codex"]);
+    }
+
+    #[test]
+    fn the_sliders_widget_is_optional_and_loads_by_name() {
+        let (s, w) = parse("{}");
+        assert!(w.is_empty());
+        assert!(!s.widgets.shown.contains(&WidgetKind::Sliders));
+        assert!(WidgetKind::ALL.contains(&WidgetKind::Sliders));
+        let (s, w) = parse(r#"{ "widgets": { "shown": ["sliders", "clock"] } }"#);
+        assert!(w.is_empty());
+        assert_eq!(s.widgets.shown, [WidgetKind::Sliders, WidgetKind::Clock]);
+        assert_eq!(WidgetKind::Sliders.label(), "Volume and brightness");
     }
 
     #[test]

@@ -536,6 +536,16 @@ impl App {
             }
             Tab::Home => {
                 self.refresh_widgets(true);
+                if self.settings.widgets.shown.contains(&WidgetKind::Sliders) {
+                    // The volume and brightness tile reads the same values as the Controls tab.
+                    if self.t.controls.is_none() {
+                        self.t.controls = Controls::start(self.window.waker());
+                    }
+                    if let Some(c) = &self.t.controls {
+                        c.refresh();
+                    }
+                    self.t.volume = devices::speaker();
+                }
                 if self.settings.widgets.shown.contains(&WidgetKind::Photos)
                     && self.t.photos.is_empty()
                 {

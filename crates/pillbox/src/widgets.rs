@@ -163,6 +163,7 @@ pub fn is_wide(kind: WidgetKind, d: &WidgetData) -> bool {
             | WidgetKind::WebsiteCheck
             | WidgetKind::Photos
             | WidgetKind::DayClock
+            | WidgetKind::Sliders
     )
 }
 
@@ -805,6 +806,7 @@ pub fn paint_tile(
                 small(f, cx, rect, &format!("↓ {down}  ↑ {up}"));
             }
         }
+        WidgetKind::Sliders => tabs::sliders_tile(f, cx, rect, hits),
         // Not a Home tile any more: the System window draws it.
         WidgetKind::System => {}
         WidgetKind::Battery => {
