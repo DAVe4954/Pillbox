@@ -6,6 +6,10 @@
 //!   `pillboxctl` and hooks never do), and
 //! - carry the 128-bit random token as `Authorization: Bearer <token>`.
 //!
+//! The one request without a token is `GET /v1/hello?nonce=…`: the answer proves that this
+//! server knows the token (`script::hello_proof`). `pillboxctl` asks it first, because after a
+//! crash `api.json` is left behind and another Windows user could listen on the old port.
+//!
 //! Everything else gets the same plain 404. Port and token are written to `data\api.json`
 //! (a sub-folder, so the settings watcher is not woken) while the server runs, and the file is
 //! removed when it stops. The folder is under the user's profile, so other Windows accounts
@@ -55,6 +59,7 @@ pub enum Inbound {
 
 struct Shared {
     token: String,
+    port: u16,
     host: String,
     events: Sender<Inbound>,
     waker: Waker,
@@ -88,6 +93,7 @@ impl ScriptServer {
         let (stop, stopped) = watch::channel(false);
         let shared = Arc::new(Shared {
             token: token.clone(),
+            port: addr.port(),
             host: format!("127.0.0.1:{}", addr.port()),
             events: events_tx,
             waker,
@@ -189,22 +195,37 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
-/// Host, Origin and token checks (see the module comment). Nothing is said about which failed.
-fn authorised(s: &Shared, req: &Request) -> bool {
+/// The Host and Origin checks: not a web page, and no DNS rebinding.
+fn local_caller(s: &Shared, req: &Request) -> bool {
     let h = req.headers();
     let host_ok = h
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case(&s.host));
-    let no_origin = !h.contains_key(header::ORIGIN);
+    host_ok & !h.contains_key(header::ORIGIN)
+}
+
+/// The proof for a "hello" with a proper nonce; `None` for any other request.
+fn hello(s: &Shared, req: &Request) -> Option<String> {
+    if req.method() != Method::GET || req.uri().path() != "/v1/hello" {
+        return None;
+    }
+    let nonce = req.uri().query()?.strip_prefix("nonce=")?;
+    (local_caller(s, req) && script::nonce_ok(nonce))
+        .then(|| script::hello_proof(&s.token, s.port, nonce))
+}
+
+/// Host, Origin and token checks (see the module comment). Nothing is said about which failed.
+fn authorised(s: &Shared, req: &Request) -> bool {
+    let h = req.headers();
     let given = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    // Evaluate all three so the time taken does not say which one failed.
+    // Evaluate all so the time taken does not say which one failed.
     let token_ok = logic::token_ok(&s.token, given);
-    host_ok & no_origin & token_ok
+    local_caller(s, req) & token_ok
 }
 
 /// The `wait` seconds from `?wait=N`, if present.
@@ -217,6 +238,11 @@ fn wait_secs(query: Option<&str>) -> Option<u64> {
 }
 
 async fn handle(State(s): State<Arc<Shared>>, req: Request) -> Response {
+    if let Some(proof) = hello(&s, &req) {
+        let mut r = plain(StatusCode::OK, "");
+        *r.body_mut() = Body::from(proof);
+        return r;
+    }
     if !authorised(&s, &req) {
         tracing::debug!("script server: refused a request");
         return plain(StatusCode::NOT_FOUND, "");

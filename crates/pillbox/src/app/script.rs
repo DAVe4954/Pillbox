@@ -32,6 +32,25 @@ const SEEN_FILE: &str = "agents_seen.json";
 /// Keeps a console window from flashing up when Pillbox starts a helper program.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Gives a console program a window of its own.
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+/// `agent` in a terminal (`wt.exe` or `cmd.exe`), in the folder `cwd`. The folder is only ever
+/// the new program's working directory, never part of its command line: both terminals read
+/// some characters that folder names may have as "and then run" (`&` in cmd, `;` in wt).
+fn new_chat_command(terminal: &str, cwd: &str, agent: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(terminal);
+    match terminal {
+        "wt.exe" => c.args(["-d", ".", agent]),
+        _ => c.args(["/k", agent]),
+    };
+    // cmd looks in the working directory before anywhere else: a `claude.bat` in the project
+    // is not Claude.
+    c.env("NoDefaultCurrentDirectoryInExePath", "1")
+        .current_dir(cwd);
+    c
+}
+
 struct Reply {
     ask: u64,
     tx: oneshot::Sender<bool>,
@@ -274,10 +293,13 @@ impl App {
             .agents
             .iter()
             .find(|a| a.agent == key && a.session == session)
-            .and_then(|a| a.ask.as_ref().map(|q| q.id));
-        let Some(ask) = ask else { return };
+            .and_then(|a| a.ask.as_ref().map(|q| (q.id, q.full.is_some())));
+        let Some((ask, shown_whole)) = ask else {
+            return;
+        };
         match reply {
-            Some(tx) if self.settings.script.answer_permissions => {
+            // Only what the card can show in full may be allowed from it.
+            Some(tx) if self.settings.script.answer_permissions && shown_whole => {
                 let wait = Duration::from_secs(u64::from(self.settings.script.answer_seconds));
                 self.script.replies.push(Reply {
                     ask,
@@ -697,15 +719,13 @@ impl App {
             return self.show_toast(Toast::text("That folder is gone"), TOAST_MS);
         }
         // Windows Terminal if it is there; otherwise a plain console window.
-        let wt = std::process::Command::new("wt.exe")
-            .args(["-d", &cwd, &agent])
-            .spawn();
-        let started = wt.or_else(|_| {
-            std::process::Command::new("cmd.exe")
-                .args(["/c", "start", "", "/D", &cwd, &agent])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-        });
+        let started = new_chat_command("wt.exe", &cwd, &agent)
+            .spawn()
+            .or_else(|_| {
+                new_chat_command("cmd.exe", &cwd, &agent)
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .spawn()
+            });
         match started {
             Ok(_) => tracing::info!("new {agent} chat opened"),
             Err(e) => {
@@ -713,5 +733,36 @@ impl App {
                 self.show_toast(Toast::text("Could not open a terminal"), TOAST_MS);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_chat_command;
+
+    #[test]
+    fn a_folder_name_is_never_part_of_the_command_line() {
+        let root = std::env::temp_dir().join(format!("pillbox-chat-test-{}", std::process::id()));
+        // Legal folder names; the second half used to run as a command of its own.
+        for name in ["proj&echo HACKED", "proj;calc", "a %PATH% ^b"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).expect("folder");
+            let cwd = dir.to_string_lossy().to_string();
+            for terminal in ["wt.exe", "cmd.exe"] {
+                let c = new_chat_command(terminal, &cwd, "claude");
+                assert!(c.get_args().all(|a| !a.to_string_lossy().contains("proj")));
+                assert_eq!(c.get_current_dir(), Some(dir.as_path()));
+            }
+            // For real, with a harmless command in the agent's place: it runs in that folder.
+            // (No input, so `/k` ends by itself.)
+            let out = new_chat_command("cmd.exe", &cwd, "cd")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("cmd runs");
+            let out = String::from_utf8_lossy(&out.stdout).to_string();
+            assert!(out.contains(&cwd), "{out}");
+            assert!(!out.lines().any(|l| l.trim() == "HACKED"), "{out}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

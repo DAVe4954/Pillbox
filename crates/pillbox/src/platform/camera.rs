@@ -19,14 +19,15 @@ use windows::{
     Win32::{
         Foundation::E_ACCESSDENIED,
         Media::MediaFoundation::{
-            IMF2DBuffer, IMFActivate, IMFAttributes, IMFMediaEvent, IMFMediaSource, IMFSample,
+            IMF2DBuffer2, IMFActivate, IMFAttributes, IMFMediaEvent, IMFMediaSource, IMFSample,
             IMFSourceReader, IMFSourceReaderCallback, IMFSourceReaderCallback_Impl,
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
             MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ASYNC_CALLBACK,
             MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-            MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION, MFCreateAttributes,
-            MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources,
-            MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup, MFVideoFormat_RGB32,
+            MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION,
+            MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType,
+            MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFMediaType_Video,
+            MFSTARTUP_FULL, MFShutdown, MFStartup, MFVideoFormat_RGB32,
         },
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
     },
@@ -37,6 +38,9 @@ use super::window::Waker;
 
 /// Widest frame kept; larger cameras are halved until they fit.
 const MAX_WIDTH: u32 = 640;
+/// Largest picture a camera may claim to send, in either direction (also keeps every size
+/// computed from it inside 32 bits).
+const MAX_SIDE: u32 = 16_384;
 
 /// A mirrored, opaque BGRA frame.
 pub struct Frame {
@@ -302,6 +306,9 @@ fn open_reader(
     if w == 0 || h == 0 {
         return Err(anyhow!("camera reported an empty frame size"));
     }
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return Err(anyhow!("camera reported an impossible frame size"));
+    }
     Ok((reader, w, h))
 }
 
@@ -367,6 +374,24 @@ fn run(stop: &AtomicBool, shared: &Mutex<Shared>, waker: Waker) -> Result<()> {
     let _ = unsafe { source.Shutdown() };
     result
 }
+
+/// Do `h` rows of `row` bytes, `pitch` bytes apart (negative: going up), lie inside a buffer
+/// of `len` bytes when the first one starts `first` bytes into it? A camera driver says all of
+/// these, so none is believed.
+fn rows_fit(first: i64, pitch: i64, row: i64, h: u32, len: u64) -> bool {
+    let (Ok(len), true) = (i64::try_from(len), h > 0) else {
+        return false;
+    };
+    let Some(last) = pitch
+        .checked_mul(i64::from(h) - 1)
+        .and_then(|d| first.checked_add(d))
+    else {
+        return false;
+    };
+    let inside = |at: i64| at >= 0 && at.checked_add(row).is_some_and(|end| end <= len);
+    inside(first) && inside(last)
+}
+
 /// Copy a sample out as mirrored, opaque BGRA, halving the size until it is at most
 /// `MAX_WIDTH` wide.
 fn convert(sample: &IMFSample, w: u32, h: u32) -> Result<Frame> {
@@ -376,29 +401,50 @@ fn convert(sample: &IMFSample, w: u32, h: u32) -> Result<Frame> {
     }
     let (ow, oh) = (w / step, h / step);
     let mut out = vec![0u8; (ow * oh * 4) as usize];
+    let row = i64::from(w) * 4;
     // SAFETY: the buffer is locked for the duration of the copy and unlocked after. Rows are
-    // read through the pitch the buffer reports (negative for bottom-up images), never past
-    // `h` rows of `w` 4-byte pixels, which is the size of an RGB32 frame of the type we set.
+    // read through the pitch the buffer reports (negative for bottom-up images), and only
+    // after `rows_fit` has found all `h` rows of `w` 4-byte pixels inside the locked memory.
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer()?;
-        if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
+        // The only 2D lock that also says where the memory starts and how long it is (all of
+        // Media Foundation's own 2D buffers have it since Windows 8).
+        if let Ok(b2) = buffer.cast::<IMF2DBuffer2>() {
             let mut scan0: *mut u8 = std::ptr::null_mut();
-            let mut pitch = 0i32;
-            b2.Lock2D(&mut scan0, &mut pitch)?;
-            copy_rows(scan0, pitch as isize, w, h, step, &mut out, ow, oh);
+            let mut start: *mut u8 = std::ptr::null_mut();
+            let (mut pitch, mut len) = (0i32, 0u32);
+            b2.Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut scan0,
+                &mut pitch,
+                &mut start,
+                &mut len,
+            )?;
+            let first = (scan0 as i64).wrapping_sub(start as i64);
+            let fits =
+                !start.is_null() && rows_fit(first, i64::from(pitch), row, h, u64::from(len));
+            if fits {
+                copy_rows(scan0, pitch as isize, w, h, step, &mut out, ow, oh);
+            }
             let _ = b2.Unlock2D();
+            if !fits {
+                return Err(anyhow!("short camera frame"));
+            }
         } else {
             let mut data: *mut u8 = std::ptr::null_mut();
             let mut len = 0u32;
             buffer.Lock(&mut data, None, Some(&mut len))?;
-            if (len as u64) < u64::from(w) * u64::from(h) * 4 {
-                let _ = buffer.Unlock();
+            // A plain RGB32 buffer is stored bottom-up, like a DIB.
+            let first = row * (i64::from(h) - 1);
+            let fits = !data.is_null() && rows_fit(first, -row, row, h, u64::from(len));
+            if fits {
+                let last = data.offset(first as isize);
+                copy_rows(last, -(row as isize), w, h, step, &mut out, ow, oh);
+            }
+            let _ = buffer.Unlock();
+            if !fits {
                 return Err(anyhow!("short camera frame"));
             }
-            // A plain RGB32 buffer is stored bottom-up, like a DIB.
-            let last = data.add(((h - 1) * w * 4) as usize);
-            copy_rows(last, -((w * 4) as isize), w, h, step, &mut out, ow, oh);
-            let _ = buffer.Unlock();
         }
     }
     Ok(Frame {
@@ -443,7 +489,25 @@ unsafe fn copy_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::copy_rows;
+    use super::{copy_rows, rows_fit};
+
+    #[test]
+    fn a_frame_must_lie_inside_its_buffer() {
+        // 4 x 3 pixels, rows of 16 bytes: top-down, bottom-up, and with padding.
+        assert!(rows_fit(0, 16, 16, 3, 48));
+        assert!(rows_fit(32, -16, 16, 3, 48));
+        assert!(rows_fit(0, 20, 16, 3, 56));
+        // A buffer too short, a start or a pitch that leads out of it, either way.
+        assert!(!rows_fit(0, 16, 16, 3, 47));
+        assert!(!rows_fit(0, 20, 16, 3, 55));
+        assert!(!rows_fit(-16, 16, 16, 3, 48));
+        assert!(!rows_fit(0, -16, 16, 3, 48));
+        assert!(!rows_fit(16, 16, 16, 3, 48));
+        assert!(!rows_fit(0, i64::MAX, 16, 3, 48));
+        assert!(!rows_fit(i64::MAX, 16, 16, 3, 48));
+        assert!(!rows_fit(0, 16, 16, 0, 48));
+        assert!(!rows_fit(0, 16, 16, 3, u64::MAX));
+    }
 
     #[test]
     fn frames_are_mirrored_opaque_and_halved() {

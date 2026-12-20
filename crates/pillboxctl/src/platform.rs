@@ -1,12 +1,24 @@
-//! The only `unsafe` in pillboxctl: a thin wrapper around the process list.
+//! The only `unsafe` in pillboxctl: thin wrappers around the process list and Windows' random
+//! numbers.
 
 use windows::Win32::{
     Foundation::CloseHandle,
+    Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     },
 };
+
+/// 16 random bytes; `None` if Windows will not give any.
+pub fn random() -> Option<[u8; 16]> {
+    let mut out = [0u8; 16];
+    // SAFETY: the buffer is a valid, writable local; no algorithm handle is needed with
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+    unsafe { BCryptGenRandom(None, &mut out, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .is_ok()
+        .then_some(out)
+}
 
 /// One running process: id, parent id, lower-case executable file name.
 pub struct Proc {

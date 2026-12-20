@@ -4,6 +4,9 @@
 //! `data\api.json`. Hooks of coding agents run it on every tool call, so in `hook` mode it
 //! never fails and never waits long: if Pillbox is not running it exits 0 at once.
 //!
+//! Before it sends anything (the token, a prompt, a command) it lets whoever listens on that
+//! port prove to know the token: see `connect`.
+//!
 //! Exit codes: 0 done, 1 Pillbox refused, 2 wrong usage, 3 Pillbox is not running.
 
 mod hooks;
@@ -18,6 +21,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use pillbox_core::{phone, script};
 use serde_json::{Value, json};
 
 const HELP: &str = "\
@@ -166,6 +170,35 @@ fn read_info() -> Result<Info, Fail> {
     Ok(Info { port, token })
 }
 
+/// The running Pillbox: what `api.json` says, once the program on that port has proved to know
+/// the token. After a crash the file is left behind, and by now another Windows user may
+/// listen there: it would be handed prompts and commands, and could answer for the user.
+fn connect() -> Result<Info, Fail> {
+    let info = read_info()?;
+    let nonce = phone::hex(&platform::random().ok_or(Fail::NotRunning)?);
+    let mut proof = String::new();
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_millis(300))
+        .timeout(Duration::from_secs(1))
+        .redirects(0)
+        .build()
+        .get(&format!(
+            "http://127.0.0.1:{}/v1/hello?nonce={nonce}",
+            info.port
+        ))
+        .call()
+        .map_err(|_| Fail::NotRunning)?
+        .into_reader()
+        .take(256)
+        .read_to_string(&mut proof)
+        .map_err(|_| Fail::NotRunning)?;
+    if phone::token_ok(&script::hello_proof(&info.token, info.port, &nonce), &proof) {
+        Ok(info)
+    } else {
+        Err(Fail::NotRunning)
+    }
+}
+
 struct Reply {
     status: u16,
     body: String,
@@ -182,6 +215,8 @@ fn request(
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(300))
         .timeout(timeout)
+        // Pillbox never redirects; nobody else gets to.
+        .redirects(0)
         .build();
     let mut req = agent
         .request(method, &format!("http://127.0.0.1:{}/v1/{path}", info.port))
@@ -212,7 +247,7 @@ fn request(
 
 /// Send a JSON command and turn Pillbox's answer into success or a message.
 fn send(path: &str, body: &Value, pid: Option<u32>) -> Result<(), Fail> {
-    let info = read_info()?;
+    let info = connect()?;
     let r = request(
         &info,
         "POST",
@@ -358,7 +393,7 @@ fn cmd_hook(o: &Opts) -> ExitCode {
     if body.trim().is_empty() {
         return ExitCode::SUCCESS;
     }
-    let Ok(info) = read_info() else {
+    let Ok(info) = connect() else {
         return ExitCode::SUCCESS;
     };
     // The reply hook holds a permission question until Pillbox answers (or gives up).
@@ -394,7 +429,7 @@ fn cmd_statusline(o: &Opts) -> ExitCode {
     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     // The old status line runs while the limits go to Pillbox.
     let chained = statusline::chained(agent).and_then(|c| statusline::start(&c, &body));
-    if let Ok(info) = read_info() {
+    if let Ok(info) = connect() {
         let _ = request(
             &info,
             "POST",
@@ -555,7 +590,7 @@ fn write_with_backup(target: &std::path::Path, doc: &Value) -> Result<(), Fail> 
 }
 
 fn cmd_ping() -> Result<(), Fail> {
-    let info = read_info()?;
+    let info = connect()?;
     let r = request(&info, "GET", "ping", None, None, Duration::from_secs(2))?;
     if r.status == 200 {
         println!("The Pillbox is running (port {}).", info.port);

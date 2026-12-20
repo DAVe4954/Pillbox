@@ -2,10 +2,13 @@
 //! only while a QR code is on screen. It listens on one private LAN address and a random port,
 //! and answers only requests that
 //! - come from the same subnet,
-//! - name exactly that address and port in the Host header (no DNS rebinding), and
-//! - carry the 128-bit random token from the QR code as the first path part.
+//! - name exactly that address and port in the Host header (no DNS rebinding),
+//! - carry the 128-bit random token from the QR code as the first path part, and
+//! - come from the first device that did all that. The link is plain HTTP, so someone on the
+//!   same open Wi-Fi may read it as the phone uses it; by then it works for the phone only.
 //!
-//! Everything else gets the same plain 404. After 20 wrong tokens the app closes the code.
+//! Everything else gets the same plain 404. Wrong tokens are not counted: 128 bits cannot be
+//! guessed, and closing the code after some would let anyone on the network close it.
 //! Dropping [`PhoneServer`] stops it: no new connections are accepted, transfers already
 //! running may finish (cut off after 10 minutes), then the thread ends and the port closes.
 
@@ -14,8 +17,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        Arc, OnceLock,
         mpsc::{self, Receiver, Sender},
     },
     task::{Context as TaskContext, Poll},
@@ -38,8 +40,6 @@ use tokio_util::io::ReaderStream;
 
 use crate::platform::{net, window::Waker};
 
-/// Wrong tokens tolerated before the app closes the code.
-const MAX_BAD_TOKENS: u32 = 20;
 /// After the code closes, transfers still running get this long to finish.
 const DRAIN: Duration = Duration::from_secs(600);
 /// Longest text accepted from the phone.
@@ -64,6 +64,8 @@ pub enum PhoneEvent {
     /// The page was loaded (the code was scanned). `remote`: from another device, not this PC
     /// (local connections never meet the firewall, so they prove nothing about it).
     Opened { remote: bool },
+    /// A second device has the link and was refused.
+    OtherDevice,
     /// The phone finished downloading the file.
     Downloaded,
     /// An upload started.
@@ -74,8 +76,6 @@ pub enum PhoneEvent {
     Text(String),
     /// An upload failed part-way.
     Failed(String),
-    /// Too many wrong tokens: someone is guessing.
-    Guessing,
 }
 
 struct Shared {
@@ -87,7 +87,10 @@ struct Shared {
     offer: Offer,
     events: Sender<PhoneEvent>,
     waker: Waker,
-    bad: AtomicU32,
+    /// The device this link belongs to: the first that used it.
+    device: OnceLock<Ipv4Addr>,
+    /// Set when a second one was reported (once is enough).
+    other: OnceLock<()>,
 }
 
 impl Shared {
@@ -129,7 +132,8 @@ impl PhoneServer {
             offer,
             events: events_tx,
             waker,
-            bad: AtomicU32::new(0),
+            device: OnceLock::new(),
+            other: OnceLock::new(),
         });
         std::thread::Builder::new()
             .name("phone-server".into())
@@ -209,7 +213,7 @@ fn run(listener: TcpListener, shared: Arc<Shared>, stopped: watch::Receiver<bool
     })
 }
 
-/// Runs before every request: subnet, Host and token checks, then safe headers.
+/// Runs before every request: subnet, Host, token and device checks, then safe headers.
 async fn guard(
     State(s): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -233,18 +237,17 @@ async fn guard(
         .next()
         .unwrap_or("");
     let token_ok = logic::token_ok(&s.token, first);
-    let guessing = s.bad.load(Ordering::Relaxed) >= MAX_BAD_TOKENS;
-    if !(from_subnet && host_ok && token_ok) || guessing {
-        // Only things shaped like a token count as guesses (not /favicon.ico and the like).
-        if from_subnet && !token_ok && first.len() == s.token.len() {
-            let n = s.bad.fetch_add(1, Ordering::Relaxed) + 1;
-            if n == MAX_BAD_TOKENS {
-                s.send(PhoneEvent::Guessing);
-            }
-        }
+    if !(from_subnet && host_ok && token_ok) {
         tracing::debug!(
             "phone server: refused a request from {peer} (subnet {from_subnet}, host {host_ok}, token {token_ok})"
         );
+        return with_headers(StatusCode::NOT_FOUND.into_response(), &s.nonce);
+    }
+    if !logic::device_ok(&s.device, peer.ip(), s.addr) {
+        tracing::warn!("phone server: a second device ({}) was refused", peer.ip());
+        if s.other.set(()).is_ok() {
+            s.send(PhoneEvent::OtherDevice);
+        }
         return with_headers(StatusCode::NOT_FOUND.into_response(), &s.nonce);
     }
     with_headers(next.run(req).await, &s.nonce)
@@ -435,6 +438,17 @@ async fn upload(
     }
 }
 
+/// Give a received file the mark browsers give a download (its `Zone.Identifier` stream), so
+/// SmartScreen and Office's Protected View look at it before it opens. Put on before the file
+/// gets its real name, which keeps it. Only NTFS can hold it.
+async fn mark_from_elsewhere(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    if let Err(e) = tokio::fs::write(&stream, logic::FROM_ELSEWHERE).await {
+        tracing::warn!("phone upload: could not mark the file as received ({e})");
+    }
+}
+
 /// Streams one uploaded file to `<dir>\<name>.part`, then renames it to a free name.
 async fn save_field(
     field: &mut axum::extract::multipart::Field<'_>,
@@ -478,6 +492,7 @@ async fn save_field(
     }
     .await;
     drop(file);
+    mark_from_elsewhere(&part).await;
     if let Err(e) = result {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(e);
@@ -490,4 +505,28 @@ async fn save_field(
     }
     tracing::info!("phone upload saved: {}", path.display());
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_received_file_keeps_its_mark_when_renamed() {
+        let dir = std::env::temp_dir().join(format!("pillbox-mark-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let (part, done) = (dir.join("tool.exe.part"), dir.join("tool.exe"));
+        std::fs::write(&part, b"MZ").expect("file");
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(mark_from_elsewhere(&part));
+        std::fs::rename(&part, &done).expect("rename");
+        let mut stream = done.clone().into_os_string();
+        stream.push(":Zone.Identifier");
+        let mark = std::fs::read_to_string(stream).expect("the mark (needs NTFS)");
+        assert!(mark.contains("ZoneId=3"), "{mark}");
+        assert_eq!(std::fs::read(&done).expect("content"), b"MZ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

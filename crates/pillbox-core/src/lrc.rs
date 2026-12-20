@@ -17,10 +17,26 @@ pub struct Lyrics {
     pub lines: Vec<Line>,
 }
 
+// Anyone can publish lyrics on LRCLIB, so a file is not trusted to be a song's words. Real
+// ones are far below these limits (a long song has some 150 lines in 10 KB).
+/// Largest lyrics text that is read at all, in bytes.
+pub const MAX_BYTES: usize = 256 * 1024;
+/// Most lines kept, counting each time a repeated line is sung.
+const MAX_LINES: usize = 2000;
+/// Most times one line may be repeated with stamps of its own.
+const MAX_STAMPS: usize = 64;
+/// Longest raw line read, in bytes (words can carry a time tag each), and the longest text
+/// kept of it, in characters.
+const MAX_RAW_LINE: usize = 8 * 1024;
+const MAX_LINE_CHARS: usize = 300;
+/// Largest `[offset:]` taken seriously: ten minutes.
+const MAX_OFFSET_MS: f32 = 600_000.0;
+
 /// Parse the inside of one `[...]` as a timestamp in seconds.
 fn parse_stamp(tag: &str) -> Option<f32> {
     let (minutes, rest) = tag.split_once(':')?;
-    if minutes.is_empty() || !minutes.bytes().all(|b| b.is_ascii_digit()) {
+    // At most four digits of minutes, so a time is always an ordinary number.
+    if minutes.is_empty() || minutes.len() > 4 || !minutes.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     // Seconds may carry a fraction after '.' or, in some files, after a second ':'.
@@ -69,14 +85,35 @@ fn strip_word_stamps(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = out.char_indices().nth(MAX_LINE_CHARS) {
+        out.truncate(end);
+    }
+    out
 }
 
+/// The first `max` bytes of `s` at most, cut between characters.
+fn at_most(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Read LRC lyrics. A text that is far too large for a song gives none at all; oversized lines
+/// and endless repeats are cut (see the limits at the top).
 pub fn parse(text: &str) -> Lyrics {
     let mut lines = Vec::new();
     let mut offset_ms = 0.0f32;
+    if text.len() > MAX_BYTES {
+        return Lyrics::default();
+    }
     for raw in text.lines() {
-        let mut rest = raw.trim();
+        if lines.len() >= MAX_LINES {
+            break;
+        }
+        let mut rest = at_most(raw.trim(), MAX_RAW_LINE);
         let mut stamps = Vec::new();
         // Peel leading [..] groups.
         while let Some(inner) = rest.strip_prefix('[') {
@@ -84,9 +121,17 @@ pub fn parse(text: &str) -> Lyrics {
                 break;
             };
             if let Some(time) = parse_stamp(tag.trim()) {
-                stamps.push(time);
+                if stamps.len() < MAX_STAMPS {
+                    stamps.push(time);
+                }
             } else if let Some(value) = tag.trim().strip_prefix("offset:") {
-                offset_ms = value.trim().parse().unwrap_or(0.0);
+                // "nan" and "inf" are numbers too, to the parser.
+                offset_ms = value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|ms: &f32| ms.abs() <= MAX_OFFSET_MS)
+                    .unwrap_or(0.0);
             } else if !stamps.is_empty() {
                 // A bracket that is not a stamp after real stamps is part of the words.
                 break;
@@ -97,7 +142,8 @@ pub fn parse(text: &str) -> Lyrics {
             continue;
         }
         let words = strip_word_stamps(rest);
-        for time in stamps {
+        let room = MAX_LINES - lines.len();
+        for time in stamps.into_iter().take(room) {
             lines.push(Line {
                 time,
                 text: words.clone(),
@@ -341,6 +387,38 @@ mod tests {
         ] {
             assert!(parse(bad).is_empty(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hostile_lyrics_stay_small_and_quick() {
+        let started = std::time::Instant::now();
+        // Too large for any song: nothing is read.
+        assert!(parse(&"[00:01.00]la\n".repeat(50_000)).is_empty());
+        // Thousands of stamps before one long line used to copy that line each time.
+        let bomb = format!("{}{}", "[00:01.00]".repeat(400), "word ".repeat(30_000));
+        let l = parse(&bomb);
+        assert_eq!(l.lines.len(), MAX_STAMPS);
+        assert!(
+            l.lines
+                .iter()
+                .all(|x| x.text.chars().count() <= MAX_LINE_CHARS)
+        );
+        // Very many lines.
+        let l = parse(&"[00:01.00][00:02.00]a\n".repeat(10_000));
+        assert_eq!(l.lines.len(), MAX_LINES);
+        // Brackets that never close.
+        let _ = parse(&format!("[00:01.00]{}", "<".repeat(200_000)));
+        let _ = parse(&"[".repeat(200_000));
+        // Cut between characters, not inside one.
+        let l = parse(&format!("[00:01.00]{}", "é".repeat(20_000)));
+        assert_eq!(l.lines[0].text.chars().count(), MAX_LINE_CHARS);
+        // Times that are not ordinary numbers.
+        for odd in ["nan", "inf", "-inf", "1e30"] {
+            let l = parse(&format!("[offset:{odd}]\n[00:10.00]a"));
+            assert_eq!(times(&l), [10.0], "{odd}");
+        }
+        assert!(parse(&format!("[{}:00]a", "9".repeat(60))).is_empty());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]

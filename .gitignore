@@ -18,5 +18,8 @@
 /docs/m9/*
 !/docs/m9/fade-themes.png
 
+# The release key lives outside the repo; in case a copy ever lands here.
+*.pk8
+
 # Made by installer/build.ps1 from LICENSE and TERMS.md.
 /installer/EULA.txt

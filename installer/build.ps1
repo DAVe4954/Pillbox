@@ -1,4 +1,6 @@
-# Builds dist\Pillbox-Setup-<version>.exe. Run from anywhere; needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
+# Builds dist\Pillbox-Setup-<version>.exe and its signature (.sig). Run from anywhere; needs Inno Setup 6
+# (winget install JRSoftware.InnoSetup) and the release key in %USERPROFILE%\.pillbox-release.
+# Both files go on the GitHub release: Pillbox refuses to install an update without the .sig.
 # Not 'Stop': cargo and Inno Setup write progress to stderr, which Stop would treat as a failure.
 # Failures are caught through the exit codes below.
 $ErrorActionPreference = 'Continue'
@@ -20,7 +22,13 @@ try {
     if (-not $iscc) { throw 'Inno Setup 6 not found: winget install JRSoftware.InnoSetup' }
     & $iscc "$PSScriptRoot\pillbox.iss"
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-    Get-Item "$root\dist\Pillbox-Setup-*.exe" | Select-Object Name, Length
+    $version = [regex]::Match((Get-Content -Raw "$PSScriptRoot\pillbox.iss"), 'AppVersion "([\d.]+)"').Groups[1].Value
+    $setup = "$root\dist\Pillbox-Setup-$version.exe"
+    $key = "$env:USERPROFILE\.pillbox-release\update-signing-key.pk8"
+    if (-not (Test-Path $key)) { throw "No release key at $key. Without it the installer cannot be signed; restore it from the backup." }
+    & "$root\target\release\release-sign.exe" sign $key $setup $version
+    if ($LASTEXITCODE -ne 0) { throw 'Signing failed' }
+    Get-Item $setup, "$setup.sig" | Select-Object Name, Length
 } finally {
     Pop-Location
 }

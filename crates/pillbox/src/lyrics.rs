@@ -5,7 +5,8 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    io::Read,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
@@ -63,13 +64,38 @@ fn cache_file(key: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{:016x}.lrc", music::stable_hash(key))))
 }
 
+/// Largest answer read from LRCLIB (a search lists up to 20 songs with their lyrics).
+const MAX_ANSWER: u64 = 4 << 20;
+
+/// A lyrics file kept from an earlier lookup. One too large to be lyrics counts as "none".
+fn read_cache(path: &Path) -> Option<String> {
+    let size = fs::metadata(path).ok()?.len();
+    if size > lrc::MAX_BYTES as u64 {
+        return Some(String::new());
+    }
+    fs::read_to_string(path).ok()
+}
+
 fn http_get(url: &str) -> Result<Option<String>, ()> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(12))
         .user_agent("Pillbox/0.1 (personal desktop app)")
         .build();
     match agent.get(url).call() {
-        Ok(response) => response.into_string().map(Some).map_err(|_| ()),
+        Ok(response) => {
+            let mut body = Vec::new();
+            response
+                .into_reader()
+                .take(MAX_ANSWER + 1)
+                .read_to_end(&mut body)
+                .map_err(|_| ())?;
+            if body.len() as u64 > MAX_ANSWER {
+                // Not a failure: asking again would give the same.
+                tracing::warn!("lyrics answer too large; ignored");
+                return Ok(None);
+            }
+            Ok(Some(String::from_utf8_lossy(&body).into_owned()))
+        }
         // 404 is LRCLIB's "no such track", a real answer rather than a failure.
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(_) => Err(()),
@@ -129,7 +155,7 @@ impl LyricsService {
                 .map_or(LyricsState::NotFound, LyricsState::Found);
             return;
         }
-        if let Some(text) = cache_file(&key).and_then(|p| fs::read_to_string(p).ok()) {
+        if let Some(text) = cache_file(&key).and_then(|p| read_cache(&p)) {
             let parsed = Some(lrc::parse(&text))
                 .filter(|l| !l.is_empty())
                 .map(Lyrics::with_intro_gap);

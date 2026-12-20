@@ -307,16 +307,9 @@ impl App {
                 PhoneEvent::Received(paths) => self.on_phone_files(paths),
                 PhoneEvent::Text(text) => self.on_phone_text(&text),
                 PhoneEvent::Failed(msg) => self.phone_status(&msg),
-                PhoneEvent::Guessing => {
-                    tracing::warn!("phone: too many wrong tokens; closing the code");
-                    self.phone_close("too many wrong links");
-                    self.show_toast(
-                        Toast {
-                            alert: true,
-                            ..Toast::icon(G_PHONE, "Phone link closed: someone was guessing")
-                        },
-                        3500,
-                    );
+                // Either someone else has the link, or someone else was first.
+                PhoneEvent::OtherDevice => {
+                    self.phone_status("A second device was refused. Was it yours? Make a new code.")
                 }
             }
         }

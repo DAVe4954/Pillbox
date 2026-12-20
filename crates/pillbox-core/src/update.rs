@@ -1,5 +1,6 @@
-//! Updates: reading GitHub's answer about the newest release, comparing versions, and checking
-//! a downloaded installer against the SHA-256 GitHub publishes for it. No network here.
+//! Updates: reading GitHub's answer about the newest release, comparing versions, and what an
+//! installer's signature covers. No network here. Also SHA-256 and HMAC, which the local
+//! script API uses too.
 
 use serde_json::Value;
 
@@ -9,6 +10,19 @@ pub const REPO: &str = "DAVe4954/Pillbox";
 pub const LATEST_URL: &str = "https://api.github.com/repos/DAVe4954/Pillbox/releases/latest";
 /// Installers are only ever downloaded from under this address.
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/DAVe4954/Pillbox/releases/download/";
+
+/// The public half of the key every installer is signed with (Ed25519). The private half is
+/// only on the release PC, never on GitHub, so whoever takes over the GitHub page still cannot
+/// make Pillbox run an installer. Changing it cuts off every Pillbox installed before.
+pub const PUBLIC_KEY: &str = "9d73b40eea40451f3877c5768c0546e19f706a9148b699ec441c10312cab53b5";
+/// The signature lies next to the installer, under the same name with this added.
+pub const SIGNATURE_SUFFIX: &str = ".sig";
+
+/// What is signed: the version as well as the file, so an old installer (with a true signature)
+/// cannot be offered as a new version.
+pub fn signed_message(version: &str, installer_sha256: &str) -> String {
+    format!("pillbox-update-v1\n{version}\n{installer_sha256}\n")
+}
 
 /// A newer release and its installer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +35,8 @@ pub struct Release {
     pub file_name: String,
     /// Its SHA-256 as 64 lower-case hex digits, when GitHub gives one.
     pub sha256: Option<String>,
+    /// Where its signature is; without one it is not installed.
+    pub signature_url: Option<String>,
     /// The release page, for people who want to read what changed.
     pub page: String,
 }
@@ -61,19 +77,27 @@ pub fn newer_release(json: &str, current: &str) -> Option<Release> {
         return None;
     }
     let version = tag.trim().trim_start_matches(['v', 'V']).to_string();
-    let asset = v.get("assets")?.as_array()?.iter().find(|a| {
-        a.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|n| n.starts_with("Pillbox-Setup") && n.ends_with(".exe"))
-    })?;
-    let file_name = asset.get("name")?.as_str()?.to_string();
-    let installer_url = asset.get("browser_download_url")?.as_str()?.to_string();
-    if !installer_url.starts_with(DOWNLOAD_PREFIX)
-        || file_name.contains(['/', '\\'])
-        || file_name.contains("..")
-    {
+    // The version names the file that is saved and started: digits and dots only.
+    if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
+    let file_name = format!("Pillbox-Setup-{version}.exe");
+    let signature_name = format!("{file_name}{SIGNATURE_SUFFIX}");
+    let assets = v.get("assets")?.as_array()?;
+    let named = |name: &str| {
+        assets
+            .iter()
+            .find(|a| a.get("name").and_then(Value::as_str) == Some(name))
+    };
+    let url_of = |a: &Value| {
+        a.get("browser_download_url")
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with(DOWNLOAD_PREFIX))
+            .map(str::to_string)
+    };
+    let asset = named(&file_name)?;
+    let installer_url = url_of(asset)?;
+    let signature_url = named(&signature_name).and_then(url_of);
     let sha256 = asset
         .get("digest")
         .and_then(Value::as_str)
@@ -93,12 +117,48 @@ pub fn newer_release(json: &str, current: &str) -> Option<Release> {
         installer_url,
         file_name,
         sha256,
+        signature_url,
         page,
     })
 }
 
-/// SHA-256 of `data` as 64 lower-case hex digits (FIPS 180-4).
+/// SHA-256 of `data` as 64 lower-case hex digits.
 pub fn sha256_hex(data: &[u8]) -> String {
+    crate::phone::hex(&sha256(data))
+}
+
+/// HMAC-SHA-256 of `message` under `key` (RFC 2104), as 64 lower-case hex digits.
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&sha256(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let keyed = |pad: u8, data: &[u8]| {
+        let mut m: Vec<u8> = block.iter().map(|b| b ^ pad).collect();
+        m.extend_from_slice(data);
+        sha256(&m)
+    };
+    crate::phone::hex(&keyed(0x5c, &keyed(0x36, message)))
+}
+
+/// `2 * N` hex digits as bytes; `None` for anything else.
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let t = text.trim().as_bytes();
+    if t.len() != N * 2 {
+        return None;
+    }
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let mut out = [0u8; N];
+    for (o, pair) in out.iter_mut().zip(t.as_chunks::<2>().0) {
+        *o = u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()?;
+    }
+    Some(out)
+}
+
+/// SHA-256 of `data` (FIPS 180-4).
+fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -160,7 +220,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
             *x = x.wrapping_add(y);
         }
     }
-    h.iter().map(|x| format!("{x:08x}")).collect()
+    let mut out = [0u8; 32];
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *bytes = word.to_be_bytes();
+    }
+    out
 }
 
 #[cfg(test)]
@@ -212,9 +276,59 @@ mod tests {
         assert!(newer_release(&answer("v0.1.3", &url, ""), "0.1.4").is_none());
         let draft = answer("v0.1.5", &url, "").replace(r#""draft": false"#, r#""draft": true"#);
         assert!(newer_release(&draft, "0.1.4").is_none());
+        // No signature in the release: offered, but the updater will refuse to install it.
+        assert_eq!(r.signature_url, None);
         // No digest is fine (older GitHub answers have none).
         let r = newer_release(&answer("v0.1.5", &url, ""), "0.1.4");
         assert!(r.is_some_and(|r| r.sha256.is_none()));
+    }
+
+    #[test]
+    fn the_signature_belongs_to_the_installer_of_that_version() {
+        let url = format!("{DOWNLOAD_PREFIX}v0.1.5/Pillbox-Setup-0.1.5.exe");
+        let with = |name: &str, sig_url: &str| {
+            let sig = format!(
+                r#""assets": [ {{ "name": "{name}", "browser_download_url": "{sig_url}" }},"#
+            );
+            let json = answer("v0.1.5", &url, "").replace(r#""assets": ["#, &sig);
+            newer_release(&json, "0.1.4").and_then(|r| r.signature_url)
+        };
+        let good = format!("{url}.sig");
+        assert_eq!(
+            with("Pillbox-Setup-0.1.5.exe.sig", &good),
+            Some(good.clone())
+        );
+        assert_eq!(with("Pillbox-Setup-0.1.4.exe.sig", &good), None);
+        assert_eq!(
+            with("Pillbox-Setup-0.1.5.exe.sig", "https://example.com/x.sig"),
+            None
+        );
+        // The installer must carry the release's own version.
+        assert!(newer_release(&answer("v0.1.6", &url, ""), "0.1.4").is_none());
+        assert!(newer_release(&answer("v0.1.5-x", &url, ""), "0.1.4").is_none());
+        // Version and file are both part of what is signed.
+        assert_ne!(signed_message("0.1.5", "aa"), signed_message("0.1.6", "aa"));
+        assert_ne!(signed_message("0.1.5", "aa"), signed_message("0.1.5", "ab"));
+        assert!(unhex::<32>(PUBLIC_KEY).is_some());
+    }
+
+    #[test]
+    fn hex_and_hmac() {
+        assert_eq!(unhex::<3>(" 00fF1a\n"), Some([0, 255, 26]));
+        assert_eq!(unhex::<3>("00ff1"), None);
+        assert_eq!(unhex::<3>("00ff1g"), None);
+        // RFC 4231, test cases 2 and 6 (a key longer than a block).
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hmac_sha256_hex(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            ),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
     }
 
     #[test]

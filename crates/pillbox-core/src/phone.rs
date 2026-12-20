@@ -2,7 +2,10 @@
 //! checking requests (token, host, subnet), cleaning file names from the phone, the QR matrix
 //! and the pages the phone sees. The server itself lives in the app crate.
 
-use std::net::Ipv4Addr;
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::OnceLock,
+};
 
 // ---- network address ----------------------------------------------------------------------
 
@@ -148,7 +151,19 @@ pub fn token_ok(expected: &str, given: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// A link belongs to the first device that uses it: `claimed` remembers it, and nobody else
+/// gets in. This PC itself (`own`) neither claims the link nor is kept out.
+pub fn device_ok(claimed: &OnceLock<Ipv4Addr>, peer: IpAddr, own: Ipv4Addr) -> bool {
+    match peer {
+        IpAddr::V4(ip) => ip == own || *claimed.get_or_init(|| ip) == ip,
+        IpAddr::V6(_) => false,
+    }
+}
+
 // ---- file names --------------------------------------------------------------------------------
+
+/// The `Zone.Identifier` of a file that came from another device ("Internet" zone).
+pub const FROM_ELSEWHERE: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
 
 /// A file name from the phone made safe to create in the receive folder: only the last path
 /// part, no characters Windows forbids, no reserved device names, no trailing dots or spaces,
@@ -611,6 +626,24 @@ mod tests {
         assert!(!token_ok("abc123", "abc124"));
         assert!(!token_ok("abc123", "abc12"));
         assert!(!token_ok("", ""));
+    }
+
+    #[test]
+    fn a_link_works_for_the_first_device_only() {
+        let own = Ipv4Addr::new(192, 168, 1, 20);
+        let phone = IpAddr::from([192, 168, 1, 30]);
+        let other = IpAddr::from([192, 168, 1, 31]);
+        let link = OnceLock::new();
+        assert!(device_ok(&link, IpAddr::V4(own), own), "this PC may look");
+        assert!(device_ok(&link, phone, own), "and the phone still is first");
+        assert!(!device_ok(&link, other, own));
+        assert!(device_ok(&link, phone, own));
+        assert!(device_ok(&link, IpAddr::V4(own), own));
+        assert!(!device_ok(
+            &OnceLock::new(),
+            IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1]),
+            own
+        ));
     }
 
     #[test]

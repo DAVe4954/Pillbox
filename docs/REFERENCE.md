@@ -17,6 +17,36 @@ rules and opening the source app are all built (off by default).
 Words used for the M7 and M8 parts are in [GLOSSARY.md](../GLOSSARY.md): **flash**, **status**, **agent**,
 **session**, **notification**.
 
+## Added in 0.1.7
+
+- **Volume and brightness widget** for the Home tab (`WidgetKind::Sliders`), and no drawing, audio
+  capture or screen capture while the pill is out of sight.
+- **Allow shows everything:** the card lists the whole permission request (tool name and every
+  field of its input, `script::full_request`) above the Deny and Allow buttons. Line breaks show
+  as "⏎", invisible and direction-changing characters as `\u{…}`. A request over 400 characters
+  gets no buttons: Claude Code asks in its own window at once.
+- **Signed updates:** "Update now" installs only an installer whose `.sig` file is a true Ed25519
+  signature of Pillbox's release key (`update::PUBLIC_KEY`) over its version and SHA-256.
+  See "Making a release".
+- **Lyrics limits** (`lrc.rs`): 256 KB of text, 2000 lines, 64 repeats and 300 characters a line,
+  so lyrics made to do harm cannot use up memory or hang the Music tab. Cached files too.
+- **Phone link:** it works for the first device that opens it; a second one gets a 404 and the
+  panel says so. Wrong links no longer close the code. Received files carry the mark of a
+  downloaded file (`Zone.Identifier`), so SmartScreen and Protected View look at them.
+- **`pillboxctl` checks who listens** before it sends anything: `GET /v1/hello?nonce=…` must
+  answer with an HMAC made with the token in `api.json`. `pillboxctl` and Pillbox must both be
+  0.1.7 or newer.
+- **New chat** passes the project folder as working directory only, never in a command line.
+- **Camera mirror:** a frame is copied only if all its rows lie inside the camera's buffer.
+
+### Making a release
+
+`installer\build.ps1` builds `dist\Pillbox-Setup-<version>.exe` and signs it with the key in
+`%USERPROFILE%\.pillbox-release\update-signing-key.pk8` (`crates/release-sign`). **Upload both the
+`.exe` and the `.exe.sig`** to the GitHub release; without the second file every Pillbox refuses
+the update. The key is not in the repository. Keep a backup somewhere safe: if it is lost,
+installed copies can only be updated by hand, and whoever has it can make updates they accept.
+
 ## Added in 0.1.6
 
 0.1.5 was built but never released; 0.1.6 is the first release with everything below and the
@@ -80,7 +110,7 @@ Words used for the M7 and M8 parts are in [GLOSSARY.md](../GLOSSARY.md): **flash
   opens, Pillbox once a day (first a minute after start). A newer version puts a dot on the card's
   gear and an **Update to …** button in the Settings sidebar. **Update now** downloads the
   `Pillbox-Setup-*.exe` asset (only from `github.com/DAVe4954/Pillbox/releases/download/`),
-  checks it against the SHA-256 GitHub lists for it, and runs it with `/SILENT /RELAUNCH=1`; the
+  checks it (its signature since 0.1.7), and runs it with `/SILENT /RELAUNCH=1`; the
   installer closes Pillbox, replaces it and starts it again.
 - **Removed:** popping a Home widget out onto the desktop (`data\widgets.json` is deleted at
   start).
@@ -605,7 +635,8 @@ Logs are rewritten on each start: `%LOCALAPPDATA%\Pillbox\pillbox.log` (Pillbox)
   (ends the agent's process and what it started; asks to be clicked twice; see below) and ✕
   (takes the card off).
 - **Allow / Deny** (`script.answer_permissions`, off by default): when Claude Code asks for a
-  permission, the card turns amber with Allow and Deny buttons. Needs the reply hook
+  permission, the card turns amber and shows the whole request with Allow and Deny buttons (a
+  request too long to show in full gets none and is asked in Claude's window). Needs the reply hook
   (`pillboxctl hooks claude --reply`). If nobody clicks within `script.answer_seconds` (60), or
   Pillbox is not running, Claude Code asks in its own window as usual.
 - **Not possible:** typing a free-text reply into a running Claude Code or Codex chat. Neither
@@ -873,18 +904,22 @@ Nothing by default. Two opt-in features use the network:
     constant time.
   - Requests are answered only from the same subnet, and only with a Host header naming exactly
     that address and port (stops DNS rebinding). Everything else gets the same plain 404.
-  - 20 token-shaped wrong guesses close the code.
+  - The link belongs to the first device that opens it (by its address); another one gets the same
+    404, and the panel says that it was refused. This PC itself may always look.
   - Headers: `no-store`, `no-referrer`, `nosniff`, `DENY` framing, and a CSP that allows only
     the page's own nonce-tagged script, its own images and its own form target.
   - Uploads: file names are cut to their last part, with Windows-forbidden characters and
     reserved names (CON, COM1…) replaced. Files are streamed to `<name>.part` and renamed to a
     free name, and the part is deleted on any error. The size limit is enforced while
-    streaming, and a declared oversized body is refused at once (413).
+    streaming, and a declared oversized body is refused at once (413). Each file gets a
+    `Zone.Identifier` (Internet zone), like a browser's download.
   - The token is never logged.
 
   It is plain HTTP: someone on the same Wi-Fi who can sniff traffic could read the link and the
   file while the code is open. On a normal WPA2/WPA3 home network other devices cannot, but on a
-  shared or open network they might. HTTPS would need a certificate the phone does not trust,
+  shared or open network they might. They cannot use the link themselves (it is tied to your
+  phone's address), but what is sent is still readable, and an attacker who takes over the phone's
+  address on that network gets past the check. HTTPS would need a certificate the phone does not trust,
   which means a warning page on every scan.
 - **Script API** (M7, `script.enabled`, on by default): nothing goes to the internet and nothing
   is reachable from the network. A small HTTP server listens on **`127.0.0.1` only** (the
@@ -897,6 +932,11 @@ Nothing by default. Two opt-in features use the network:
     request, so a page you visit cannot make your browser talk to the API), and
   - it carries the 128-bit random token (from `BCryptGenRandom`) as `Authorization: Bearer`,
     compared in constant time.
+
+  One request needs no token: `GET /v1/hello?nonce=…` (same Host and Origin checks) answers with
+  an HMAC of the nonce and the port under the token. `pillboxctl` asks it first and sends nothing
+  unless the answer is right, because a crash leaves `api.json` behind and another Windows account
+  could listen on the old port.
 
   Everything else gets the same plain 404. Bodies over 256 KB get 413. The token is never logged
   and changes at every start. **Who can read it:** `api.json` lives under your profile, so other

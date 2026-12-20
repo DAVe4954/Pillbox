@@ -18,6 +18,8 @@ windows-registry = "0.5"
 windows-numerics = "0.2"
 windows-core = "0.61"
 ureq = "2"
+# Checks the signature of a downloaded update. Already built in: ureq's TLS (rustls) uses it.
+ring = "0.17"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 # M6 phone server (see README "Stack changes"): axum on a one-thread tokio runtime that exists
 # only while a QR code is on screen; tokio-util/futures-core stream files to the phone.

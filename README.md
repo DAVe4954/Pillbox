@@ -231,7 +231,7 @@ Pillbox is built to keep everything local.
   - *Online widgets* (off by default) ping a host, ask for currency rates or air quality, or visit the websites you list.
   - *Claude usage numbers* (off by default; Settings > Agents) read your own Claude sign-in file on your PC to ask Anthropic for your usage.
   - *Updates* (on by default; Settings > About) ask `api.github.com` for the newest Pillbox version number when Settings opens and once a day. An update is downloaded only when you click **Update now**.
-- *Phone transfer* and the command-line helper talk only inside your own network or on your own PC, with a random one-time token.
+- *Phone transfer* and the command-line helper talk only inside your own network or on your own PC, with a random one-time token. A phone link works only for the first device that opens it.
 - Pillbox can optionally be **hidden from screenshots and screen recordings** (Settings).
 
 The long technical notes on every one of these, including exactly how phone transfer is locked down, are in [docs/REFERENCE.md](docs/REFERENCE.md).
@@ -243,7 +243,7 @@ The long technical notes on every one of these, including exactly how phone tran
   - The glass surfaces (Acrylic, Liquid glass, Candy glass) show a tinted fill instead of the live blur of what is behind the pill. Windows 10 would draw a yellow frame around the whole screen while capturing it, so Pillbox does not capture there.
   - Windows notifications on the pill may not be allowed on every Windows 10 PC.
   - Windows versions before Windows 10 1809, and other systems, are not supported.
-- **Not signed.** Windows shows a one-time "protected your PC" warning (see [Download](#download-and-start-it-the-easy-way)).
+- **Not signed with a paid Windows certificate.** Windows shows a one-time "protected your PC" warning (see [Download](#download-and-start-it-the-easy-way)).
 - **Updates are not installed on their own.** When a new version is out, the gear on the card gets a dot and Settings shows **Update to …**; one click installs it (see [Updating and removing it](#updating-and-removing-it)).
 - **Full-screen games:** nothing can draw over a game that uses *exclusive* full screen. Pillbox then hides or shows its stats strip according to your setting; games in "borderless" or "windowed full screen" mode work best.
 - **Bluetooth Connect / Disconnect** works for audio devices (headphones, earbuds, speakers). Other devices only show their state.
@@ -273,7 +273,7 @@ The long technical notes on every one of these, including exactly how phone tran
 
 ## Updating and removing it
 
-- **Update:** from version 0.1.6 on, click **Update to …** in Settings (or **Update now** on its About page). Pillbox downloads the new installer from this page, checks it, closes, updates itself and starts again; your settings stay. You can also download the newest `Pillbox-Setup-<version>.exe` from Releases and run it (needed once to get from 0.1.4 or older to 0.1.6; 0.1.5 was never released).
+- **Update:** from version 0.1.6 on, click **Update to …** in Settings (or **Update now** on its About page). Pillbox downloads the new installer from this page, checks that it carries Pillbox's own signature, closes, updates itself and starts again; your settings stay. You can also download the newest `Pillbox-Setup-<version>.exe` from Releases and run it (needed once to get from 0.1.4 or older to 0.1.6; 0.1.5 was never released).
 - **Remove:** Windows **Settings > Apps > Installed apps > Pillbox > Uninstall**. This also removes the start-with-Windows entry. To erase every trace, also delete `%APPDATA%\Pillbox` and `%LOCALAPPDATA%\Pillbox`.
 - If you used the name **Island** before (an earlier version), Pillbox copies your old settings and data over the first time it starts, and moves the *Start with Windows* entry to the new name. The old folder is left alone and can be deleted.
 
