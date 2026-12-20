@@ -14,7 +14,7 @@ use pillbox_core::{
     music::{self, BANDS, GLOW_STOPS, Palette},
     notices::{self, Power, PowerNotice, PowerWatch},
     settings::{
-        ClockColor, MusicReveal, ReopenTab, RestingFace, Settings, Side,
+        ClockColor, MusicReveal, ReopenTab, RestingFace, Settings, Side, StripBackground,
         Visualizer as VisualizerStyle,
     },
     shape::{
@@ -231,6 +231,8 @@ pub struct App {
     /// Hide/Show from the tray menu.
     user_visible: bool,
     animating: bool,
+    /// `out_of_sight` as of the last frame, to notice when it changes.
+    slid_away: bool,
     dirty: bool,
     backdrop_failed: bool,
     last_backdrop: Instant,
@@ -401,6 +403,7 @@ impl App {
             mode: Mode::Normal,
             user_visible: true,
             animating: false,
+            slid_away: false,
             dirty: true,
             backdrop_failed: false,
             last_backdrop: now,
@@ -473,6 +476,7 @@ impl App {
             spring.snap();
         }
         app.animating = false;
+        app.slid_away = app.out_of_sight();
         if app.ambient_running() {
             // A moving theme starts moving at once.
             app.start_animating();
@@ -652,6 +656,25 @@ impl App {
         self.settings.layout.hidden_until_hover && self.mode == Mode::Normal
     }
 
+    /// Hidden until hover and slid off the screen edge: nothing of Pillbox can be seen, so
+    /// nothing needs to move, listen or look at the screen for it.
+    fn out_of_sight(&self) -> bool {
+        self.springs[3].target > 0.5 && self.springs[3].value > 0.97
+    }
+
+    /// Pillbox just slid out of sight or is coming back: what runs only for the eye follows.
+    fn sync_out_of_sight(&mut self) {
+        let away = self.out_of_sight();
+        if away == self.slid_away {
+            return;
+        }
+        self.slid_away = away;
+        self.sync_music();
+        if !away {
+            self.renderer.resume_backdrop();
+        }
+    }
+
     /// Something that brings a hidden Pillbox into view right now (layout.reveal): a notice, a
     /// notification, a flash, a call, a ringing reminder, or music. Pillbox hides again as
     /// soon as none of them is left.
@@ -716,8 +739,8 @@ impl App {
         let band = self
             .placement
             .trigger_region(self.win_size, self.monitor.scale);
-        if self.springs[3].target > 0.5 && self.springs[3].value > 0.97 {
-            // Out of sight: only a thin band on the screen edge listens for the pointer.
+        if self.out_of_sight() {
+            // Only a thin band on the screen edge listens for the pointer.
             return band;
         }
         // In sight or sliding in: cover the pill, the gap up to the screen edge and the edge
@@ -937,6 +960,7 @@ impl App {
         let want = self.music_playing()
             && self.effective_visible()
             && self.mode == Mode::Normal
+            && !self.out_of_sight()
             && ((self.settings.music.on_pill
                 && self.settings.behavior.visualizer != VisualizerStyle::Off)
                 || glow);
@@ -1609,7 +1633,13 @@ impl App {
         // Exclusion must be in place before capture starts, or the glass would sample itself.
         self.window
             .set_excluded_from_capture(glass || self.settings.appearance.hide_from_capture);
-        let want = glass && self.effective_visible() && self.window.is_excluded_from_capture();
+        // The game strip without a background shows only its numbers: no glass to feed.
+        let bare_strip = self.mode == Mode::Strip
+            && self.settings.games.strip_background == StripBackground::NumbersOnly;
+        let want = glass
+            && !bare_strip
+            && self.effective_visible()
+            && self.window.is_excluded_from_capture();
         if !want {
             self.renderer.disable_backdrop();
             return;
@@ -2128,6 +2158,12 @@ impl App {
 
     /// A capture frame is waiting. Take it now, or shortly if we sampled very recently.
     fn on_backdrop_frame(&mut self) {
+        // Out of sight nothing shows it. Leaving the frame where it is also pauses the capture
+        // (it has one buffer) until `sync_out_of_sight` drops it. The very first frame is still
+        // taken, so glass has something to show when Pillbox slides in.
+        if self.out_of_sight() && self.renderer.backdrop_ready() {
+            return;
+        }
         let since = self.last_backdrop.elapsed();
         if since < BACKDROP_INTERVAL {
             let wait = (BACKDROP_INTERVAL - since).as_millis() as u32;
@@ -2135,8 +2171,13 @@ impl App {
             return;
         }
         self.last_backdrop = Instant::now();
-        match self.renderer.pump_backdrop() {
-            Ok(true) => self.dirty = true,
+        // Past three standard deviations a Gaussian blur adds nothing visible.
+        let area = self
+            .pill()
+            .reach_area(3.0 * self.glass_blur() + 1.0, self.win_size);
+        match self.renderer.pump_backdrop(area) {
+            // While the shape moves, the next animation frame is due anyway and draws it.
+            Ok(true) => self.dirty |= !self.animating || self.springs_settled(),
             Ok(false) => {}
             Err(e) => {
                 tracing::warn!("backdrop capture failed ({e:#}); using a solid fill");
@@ -2145,6 +2186,13 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// How far glass blurs the screen behind it (standard deviation, pixels); 0 without glass.
+    fn glass_blur(&self) -> f32 {
+        self.theme.glass.map_or(0.0, |g| {
+            (2.0 + 26.0 * self.settings.appearance.glass_blur) * g.blur * self.monitor.scale
+        })
     }
 
     fn springs_settled(&self) -> bool {
@@ -2170,16 +2218,15 @@ impl App {
         if self.open && self.tab == Tab::Home {
             return self.theme.touch.is_some();
         }
-        // Closed, the song moves only while it is on the pill.
-        self.music_playing() && (self.open || self.settings.music.on_pill)
+        // Closed, the song moves only while it is on the pill and the pill can be seen.
+        self.music_playing() && (self.open || (self.settings.music.on_pill && !self.out_of_sight()))
     }
 
     /// A moving theme (drift or shimmer) is in sight. Hidden until hover and slid away, it
     /// stands still; so it does with Pillbox hidden or a fullscreen app in front
     /// (`ambient_running` checks those).
     fn theme_moving(&self) -> bool {
-        let out_of_sight = self.springs[3].target > 0.5 && self.springs[3].value > 0.97;
-        self.theme.motion.is_some() && !out_of_sight
+        self.theme.motion.is_some() && !self.out_of_sight()
     }
 
     /// How long to wait for the next ambient frame once the shape has settled. Only a moving
@@ -2218,6 +2265,7 @@ impl App {
                 spring.snap();
             }
         }
+        self.sync_out_of_sight();
         self.animating = !settled || self.ambient_running();
         if self.effective_visible() {
             self.draw();
@@ -2366,9 +2414,7 @@ impl App {
         };
         let time = face::format_time(now, self.settings.behavior.clock_24h);
         let date = face::format_date(now);
-        let blur = self.theme.glass.map_or(0.0, |g| {
-            (2.0 + 26.0 * self.settings.appearance.glass_blur) * g.blur * scale
-        });
+        let blur = self.glass_blur();
         let bends = self.theme.glass.is_some_and(|g| g.bend) && self.renderer.has_backdrop();
         if bends {
             let (w, h) = (self.win_size.0 as usize, self.win_size.1 as usize);

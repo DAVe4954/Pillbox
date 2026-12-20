@@ -176,6 +176,9 @@ struct Backdrop {
     last_blur: f32,
     /// False until the first frame has been copied; until then there is nothing to show.
     ready: bool,
+    /// Frames were left waiting (`resume_backdrop`): the next one is taken whatever Windows
+    /// says changed in it.
+    stale: bool,
 }
 
 pub struct Renderer {
@@ -482,6 +485,22 @@ impl Renderer {
         self.backdrop.is_some()
     }
 
+    /// A frame of the screen behind Pillbox has been copied, so glass has something to show.
+    pub fn backdrop_ready(&self) -> bool {
+        self.backdrop.as_ref().is_some_and(|b| b.ready)
+    }
+
+    /// Pillbox comes back into sight after frames were left waiting: drop the old one, which
+    /// lets Windows deliver the screen as it is now.
+    pub fn resume_backdrop(&mut self) {
+        if let Some(b) = &mut self.backdrop {
+            while let Ok(frame) = b.pool.TryGetNextFrame() {
+                let _ = frame.Close();
+            }
+            b.stale = true;
+        }
+    }
+
     pub fn disable_backdrop(&mut self) {
         if self.backdrop.take().is_some() {
             tracing::info!("backdrop capture stopped");
@@ -658,6 +677,7 @@ impl Renderer {
                 last_hash: 0,
                 last_blur: -1.0,
                 ready: false,
+                stale: false,
             }
         };
         tracing::info!(
@@ -668,17 +688,19 @@ impl Renderer {
         Ok(())
     }
 
-    /// Take any waiting capture frame. Returns true only if the pixels behind Pillbox
-    /// actually changed, i.e. a redraw is needed.
+    /// Take any waiting capture frame. Returns true only if the pixels in `area` (window
+    /// pixels, see `Pill::reach_area`) changed, i.e. a redraw is needed. The whole window's
+    /// strip is copied every time, so a card that opens finds fresh pixels under all of it.
     ///
     /// Windows delivers a new frame every time Pillbox itself redraws, even though the
     /// Pillbox is excluded from the capture (observed behaviour, not documented). Those frames
     /// are pixel-identical, so comparing a hash of the strip is what stops an endless loop.
-    pub fn pump_backdrop(&mut self) -> Result<bool> {
+    pub fn pump_backdrop(&mut self, area: (u32, u32, u32, u32)) -> Result<bool> {
         let (w, h) = self.size;
         let Some(b) = &mut self.backdrop else {
             return Ok(false);
         };
+        let (al, at, ar, ab) = (area.0, area.1, area.2.min(w), area.3.min(h));
         let mut changed = false;
         // The strip we sample, grown by the reach of the blur, in monitor pixels.
         const REACH: i32 = 96;
@@ -688,7 +710,7 @@ impl Renderer {
             (b.origin.1 + h) as i32 + REACH,
         );
         while let Ok(frame) = b.pool.TryGetNextFrame() {
-            if b.dirty_regions && b.ready {
+            if b.dirty_regions && b.ready && !b.stale {
                 let touches = match frame.DirtyRegions() {
                     Ok(rects) => rects
                         .into_iter()
@@ -708,8 +730,9 @@ impl Renderer {
             }
             let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
             // SAFETY: the frame surface is a texture on our device; the box is clamped to the
-            // monitor size. The staging texture has the same size and format as `tex`, and the
-            // mapped pointer is read only within RowPitch * height bytes, before Unmap.
+            // monitor size. The staging texture has the same size and format as `tex`; `area`
+            // is clamped to that size and copied only when it is not empty. The mapped pointer
+            // is read only inside `area`, so within RowPitch * height bytes, before Unmap.
             let hash = unsafe {
                 let src: ID3D11Texture2D = access.GetInterface()?;
                 let region = D3D11_BOX {
@@ -722,35 +745,57 @@ impl Renderer {
                 };
                 self.ctx
                     .CopySubresourceRegion(&b.tex, 0, 0, 0, 0, &src, 0, Some(&region));
-                self.ctx.CopyResource(&b.staging, &b.tex);
-                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                self.ctx
-                    .Map(&b.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
                 let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for y in 0..h as usize {
-                    let row = std::slice::from_raw_parts(
-                        (map.pData as *const u8).add(y * map.RowPitch as usize),
-                        w as usize * 4,
+                if al < ar && at < ab {
+                    let seen = D3D11_BOX {
+                        left: al,
+                        top: at,
+                        front: 0,
+                        right: ar,
+                        bottom: ab,
+                        back: 1,
+                    };
+                    self.ctx.CopySubresourceRegion(
+                        &b.staging,
+                        0,
+                        al,
+                        at,
+                        0,
+                        &b.tex,
+                        0,
+                        Some(&seen),
                     );
-                    for px in row.as_chunks::<8>().0 {
-                        let v = u64::from_ne_bytes([
-                            px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7],
-                        ]);
-                        hash = (hash ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+                    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                    self.ctx
+                        .Map(&b.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                    for y in at as usize..ab as usize {
+                        let row = std::slice::from_raw_parts(
+                            (map.pData as *const u8)
+                                .add(y * map.RowPitch as usize + al as usize * 4),
+                            (ar - al) as usize * 4,
+                        );
+                        for px in row.as_chunks::<8>().0 {
+                            let v = u64::from_ne_bytes([
+                                px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7],
+                            ]);
+                            hash = (hash ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+                        }
                     }
+                    self.ctx.Unmap(&b.staging, 0);
                 }
-                self.ctx.Unmap(&b.staging, 0);
                 hash
             };
             frame.Close()?;
+            b.stale = false;
+            // Direct2D caches effect output; tell it the surface behind the bitmap changed, even
+            // when that is only outside `area`: the next draw may show more of it.
+            // SAFETY: both objects are live resources of our device context.
+            unsafe { b.blur.SetInput(0, &b.bitmap, true) };
             if b.ready && hash == b.last_hash {
                 continue;
             }
             b.last_hash = hash;
             b.ready = true;
-            // Direct2D caches effect output; tell it the surface behind the bitmap changed.
-            // SAFETY: both objects are live resources of our device context.
-            unsafe { b.blur.SetInput(0, &b.bitmap, true) };
             changed = true;
         }
         Ok(changed)

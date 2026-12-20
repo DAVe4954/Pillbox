@@ -937,7 +937,8 @@ From M5 on, CPU is measured from CPU cycles (`QueryProcessCycleTime`); the older
 from Windows' 15.6 ms tick-sampled process times, which can miss short bursts.
 
 While music plays Pillbox redraws 30 times a second and listens to the audio output; that
-stops the moment playback pauses. The 40 MB target is met by Task Manager's measure but not by
+stops the moment playback pauses, and while a Pillbox that hides until hover is out of sight.
+The 40 MB target is met by Task Manager's measure but not by
 total working set.
 
 **After M7 (script server running, nothing playing, card closed):** 46.6 MB private memory and
@@ -1202,9 +1203,12 @@ Frame dumps exist because glass surfaces are invisible to screenshots.
   undecorated window. Both were not tried with a real pointer (only the headless click tests).
 - **Glass feedback loop.** Windows.Graphics.Capture delivers a new frame every time Pillbox
   itself redraws, even though Pillbox is excluded from the capture. The app breaks the loop
-  by hashing the captured strip and ignoring identical frames. Observed behaviour, not documented.
+  by hashing the captured pixels around the pill (`Pill::reach_area`: the pill plus the reach of
+  its blur) and ignoring identical frames. Observed behaviour, not documented.
 - **Glass costs more.** A whole-monitor capture session runs while a glass surface is showing.
-  When something behind Pillbox moves constantly (video), it re-blurs up to 30 times a second.
+  When something behind the pill moves constantly (video), it re-blurs up to 30 times a second.
+  It rests while Pillbox is out of sight (the waiting frame is left in the one-buffer pool), and
+  does not run for a game strip without a background.
 - **Capture border.** The app asks for no yellow capture border (`IsBorderRequired = false`).
   If a Windows build ignores that, a thin border appears around the screen while glass is on.
 - **Monitor names are not stable on this laptop.** The same built-in panel was reported as

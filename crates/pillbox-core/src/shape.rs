@@ -80,6 +80,26 @@ impl Pill {
         (d, normal)
     }
 
+    /// The window pixels that can show through this shape when what is behind it is spread by
+    /// `reach` pixels (a blur): (left, top, right, bottom) inside a `win`-sized window. The left
+    /// edge is even, so rows hash two pixels at a time. Empty when the shape is out of sight.
+    pub fn reach_area(&self, reach: f32, win: (u32, u32)) -> (u32, u32, u32, u32) {
+        let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32) as u32;
+        if self.right <= 0.0
+            || self.bottom <= 0.0
+            || self.left >= win.0 as f32
+            || self.top >= win.1 as f32
+        {
+            return (0, 0, 0, 0);
+        }
+        (
+            clamp((self.left - reach).floor(), win.0) & !1,
+            clamp((self.top - reach).floor(), win.1),
+            clamp((self.right + reach).ceil(), win.0),
+            clamp((self.bottom + reach).ceil(), win.1),
+        )
+    }
+
     /// The window region for this shape, grown by `pad` pixels so the hard region edge never
     /// cuts into the anti-aliased outline.
     pub fn region(&self, pad: i32) -> RegionKey {
@@ -845,6 +865,33 @@ mod tests {
             assert!(trigger.left >= 0 && trigger.top >= 0);
             assert!(trigger.right <= win.0 as i32 + 1 && trigger.bottom <= win.1 as i32 + 1);
         }
+    }
+
+    #[test]
+    fn the_reach_area_covers_the_blur_and_stays_in_the_window() {
+        let pill = |left, top, right, bottom| Pill {
+            left,
+            top,
+            right,
+            bottom,
+            radius: 10.0,
+        };
+        let win = (600, 400);
+        // Grown on every side, the left edge rounded down to an even pixel, the top clamped.
+        assert_eq!(
+            pill(200.0, 8.0, 400.0, 44.0).reach_area(25.0, win),
+            (174, 0, 425, 69)
+        );
+        // Never outside the window.
+        assert_eq!(
+            pill(10.0, 8.0, 590.0, 390.0).reach_area(50.0, win),
+            (0, 0, 600, 400)
+        );
+        // Slid off the screen edge: nothing to look at, however far the blur reaches.
+        assert_eq!(
+            pill(200.0, -38.0, 400.0, -2.0).reach_area(25.0, win),
+            (0, 0, 0, 0)
+        );
     }
 
     #[test]
